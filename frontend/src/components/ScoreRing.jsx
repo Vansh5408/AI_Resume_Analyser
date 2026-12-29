@@ -1,55 +1,71 @@
+import { useEffect, useState } from 'react';
+import { clampScore, getScoreColors } from '../constants/options';
+
 /**
- * Circular score ring component
+ * Accessible circular score gauge with clamped value, WCAG AA text contrast, and mount animation.
  */
-export default function ScoreRing({ score, size = 120, label = 'ATS Score', color }) {
-  const radius = (size - 12) / 2;
+export default function ScoreRing({ score, size = 120, label = 'ATS Score', color, suffix = '' }) {
+  const safeScore = Math.round(clampScore(score, 100));
+  const strokeWidth = Math.max(6, Math.round(size * 0.075));
+  const radius = (size - strokeWidth - 4) / 2;
   const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (score / 100) * circumference;
+  const targetOffset = circumference - (safeScore / 100) * circumference;
 
-  const getColor = () => {
-    if (color) return color;
-    if (score >= 80) return '#22c55e';
-    if (score >= 60) return '#eab308';
-    if (score >= 40) return '#f97316';
-    return '#ef4444';
-  };
+  const [animatedOffset, setAnimatedOffset] = useState(circumference);
 
-  const ringColor = getColor();
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      setAnimatedOffset(targetOffset);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [targetOffset]);
+
+  const palette = getScoreColors(safeScore);
+  const strokeColor = color || palette.stroke;
+  const textColor = color || palette.text;
+  const fontSize = Math.max(15, Math.round(size * 0.24));
 
   return (
-    <div className="flex flex-col items-center gap-2">
-      <div className="relative" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="transform -rotate-90">
-          {/* Background ring */}
+    <div className="flex flex-col items-center gap-1.5">
+      <div
+        className="relative"
+        style={{ width: size, height: size }}
+        role="img"
+        aria-label={`${label}: ${safeScore}${suffix} out of 100`}
+      >
+        <svg width={size} height={size} className="transform -rotate-90" aria-hidden="true">
           <circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke="#e5e7eb"
-            strokeWidth="8"
+            stroke="#e2e8f0"
+            strokeWidth={strokeWidth}
           />
-          {/* Score ring */}
           <circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke={ringColor}
-            strokeWidth="8"
+            stroke={strokeColor}
+            strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeDasharray={circumference}
-            strokeDashoffset={offset}
+            strokeDashoffset={animatedOffset}
             className="score-ring"
           />
         </svg>
         <div className="absolute inset-0 flex items-center justify-center">
-          <span className="text-3xl font-bold" style={{ color: ringColor }}>
-            {score}
+          <span
+            className="font-bold leading-none tabular-nums"
+            style={{ color: textColor, fontSize: `${fontSize}px` }}
+          >
+            {safeScore}
+            {suffix && <span style={{ fontSize: `${Math.max(10, Math.round(fontSize * 0.52))}px` }}>{suffix}</span>}
           </span>
         </div>
       </div>
-      <span className="text-sm font-medium text-gray-500">{label}</span>
+      {label && <span className="text-xs sm:text-sm font-medium text-slate-600 text-center">{label}</span>}
     </div>
   );
 }

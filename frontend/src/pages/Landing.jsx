@@ -1,115 +1,221 @@
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { HiOutlineDocumentText, HiOutlineChatAlt2, HiOutlineChartBar, HiOutlineShieldCheck, HiOutlineLightningBolt, HiOutlineAcademicCap } from 'react-icons/hi';
+import ScoreRing from '../components/ScoreRing';
+import {
+  HiOutlineDocumentText,
+  HiOutlineChatAlt2,
+  HiOutlineChartBar,
+  HiOutlineShieldCheck,
+  HiOutlineLightningBolt,
+  HiOutlineAcademicCap,
+  HiOutlineCheckCircle,
+  HiOutlineSparkles,
+  HiOutlineArrowRight,
+} from 'react-icons/hi';
+
+const FEATURES = [
+  {
+    icon: <HiOutlineDocumentText className="w-7 h-7" />,
+    title: '5-Factor ATS Analyzer',
+    desc: 'Score resumes on keyword match, formatting, sections, action verbs, and length/density — then re-score your edits live.',
+  },
+  {
+    icon: <HiOutlineSparkles className="w-7 h-7" />,
+    title: 'AI Enhancer & Cover Letters',
+    desc: 'Generate side-by-side bullet improvements and role-specific cover letters saved right alongside every resume analysis.',
+  },
+  {
+    icon: <HiOutlineChatAlt2 className="w-7 h-7" />,
+    title: 'Resume-Tailored Mock Interviews',
+    desc: 'Practice technical, behavioral, or mixed interviews — even grounded directly in gaps from your analyzed resume.',
+  },
+  {
+    icon: <HiOutlineChartBar className="w-7 h-7" />,
+    title: 'Career Readiness Analytics',
+    desc: 'Track ATS & interview score trends, recurring missing keywords, 5-axis skill radar, and prioritized weak areas.',
+  },
+  {
+    icon: <HiOutlineShieldCheck className="w-7 h-7" />,
+    title: 'Always-On Smart Fallback',
+    desc: 'Uses live AI models when configured and automatically falls back to deterministic heuristic analysis so you are never blocked.',
+  },
+  {
+    icon: <HiOutlineAcademicCap className="w-7 h-7" />,
+    title: 'Role & Level Personalization',
+    desc: 'Tailored prep for Frontend, Backend, Full Stack, Data Science, DevOps, Mobile, UI/UX, and Product Manager tracks.',
+  },
+];
+
+const STEPS = [
+  {
+    step: '01',
+    title: 'Upload Resume & Job Description',
+    desc: 'Drag and drop your PDF resume alongside any target role description to get instant 5-factor ATS scoring.',
+  },
+  {
+    step: '02',
+    title: 'Enhance, Re-Score & Write Cover Letter',
+    desc: 'Apply improved bullets, paste edits to watch your score delta jump, and generate a tailored cover letter.',
+  },
+  {
+    step: '03',
+    title: 'Interview & Track Readiness',
+    desc: 'Run voice-enabled mock interviews targeted to your gaps and monitor your growth in unified analytics.',
+  },
+];
 
 export default function Landing() {
   const { isAuthenticated } = useAuth();
 
-  const features = [
-    {
-      icon: <HiOutlineDocumentText className="w-8 h-8" />,
-      title: 'AI Resume Analysis',
-      desc: 'Upload your resume and get instant ATS score with keyword matching, formatting checks, and AI-powered improvement suggestions.',
-    },
-    {
-      icon: <HiOutlineChatAlt2 className="w-8 h-8" />,
-      title: 'Mock Interview Simulator',
-      desc: 'Practice with AI-generated role-specific questions. Get scored on accuracy, clarity, and confidence with actionable feedback.',
-    },
-    {
-      icon: <HiOutlineChartBar className="w-8 h-8" />,
-      title: 'Performance Analytics',
-      desc: 'Track your improvement over time with visual charts. Identify weak areas and monitor your career readiness progress.',
-    },
-    {
-      icon: <HiOutlineShieldCheck className="w-8 h-8" />,
-      title: 'ATS Score Engine',
-      desc: 'Multi-factor scoring: keyword match, section structure, action verbs, formatting — just like real ATS systems.',
-    },
-    {
-      icon: <HiOutlineLightningBolt className="w-8 h-8" />,
-      title: 'Instant AI Feedback',
-      desc: 'Powered by OpenAI GPT — get professional-grade resume reviews and interview evaluations in seconds.',
-    },
-    {
-      icon: <HiOutlineAcademicCap className="w-8 h-8" />,
-      title: 'Role-Based Training',
-      desc: 'Questions tailored to your target role and experience level: Frontend, Backend, Data Science, DevOps, and more.',
-    },
-  ];
-
   return (
-    <div className="min-h-screen">
-      {/* Hero Section */}
-      <section className="relative overflow-hidden bg-gradient-to-br from-primary-600 via-primary-700 to-blue-900 text-white">
-        <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48ZGVmcz48cGF0dGVybiBpZD0iZG90cyIgeDQ9IjAiIHk9IjAiIHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PGNpcmNsZSBjeD0iMiIgY3k9IjIiIHI9IjEiIGZpbGw9InJnYmEoMjU1LDI1NSwyNTUsMC4xKSIvPjwvcGF0dGVybj48L2RlZnM+PHJlY3QgZmlsbD0idXJsKCNkb3RzKSIgd2lkdGg9IjEwMCUiIGhlaWdodD0iMTAwJSIvPjwvc3ZnPg==')] opacity-30"></div>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-24 lg:py-32 relative">
-          <div className="text-center max-w-4xl mx-auto">
-            <div className="inline-block mb-4 px-4 py-1.5 bg-white/10 rounded-full text-sm font-medium backdrop-blur-sm">
-              Powered by OpenAI GPT
-            </div>
-            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold leading-tight mb-6">
-              Your AI Career
-              <span className="block text-blue-300">Preparation Platform</span>
-            </h1>
-            <p className="text-lg sm:text-xl text-blue-100 mb-10 max-w-2xl mx-auto leading-relaxed">
-              Analyze your resume against job descriptions, practice interviews with AI, and track your improvement — all in one powerful platform.
-            </p>
-            <div className="flex flex-col sm:flex-row gap-4 justify-center">
-              {isAuthenticated ? (
-                <Link to="/dashboard" className="bg-white text-primary-700 font-bold py-3.5 px-8 rounded-xl hover:bg-blue-50 transition-all shadow-lg hover:shadow-xl text-lg">
-                  Go to Dashboard
-                </Link>
-              ) : (
-                <>
-                  <Link to="/register" className="bg-white text-primary-700 font-bold py-3.5 px-8 rounded-xl hover:bg-blue-50 transition-all shadow-lg hover:shadow-xl text-lg">
-                    Start Free — Sign Up
-                  </Link>
-                  <Link to="/login" className="border-2 border-white/30 text-white font-semibold py-3.5 px-8 rounded-xl hover:bg-white/10 transition-all text-lg">
-                    Login
-                  </Link>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Stats */}
-          <div className="mt-16 grid grid-cols-2 md:grid-cols-4 gap-6 max-w-3xl mx-auto">
-            {[
-              { num: 'AI', label: 'Powered Analysis' },
-              { num: '8+', label: 'Job Roles' },
-              { num: '100%', label: 'Free to Use' },
-              { num: 'GPT', label: 'Interview Coach' },
-            ].map((stat) => (
-              <div key={stat.label} className="text-center">
-                <div className="text-2xl font-bold text-white">{stat.num}</div>
-                <div className="text-sm text-blue-200">{stat.label}</div>
+    <div className="bg-slate-50">
+      {/* Hero */}
+      <section className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-primary-900 to-indigo-900 text-white">
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 opacity-20"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 20% 25%, rgba(96,165,250,0.45) 0%, transparent 45%), radial-gradient(circle at 80% 70%, rgba(74,222,128,0.28) 0%, transparent 40%)',
+          }}
+        />
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 relative">
+          <div className="grid lg:grid-cols-12 gap-12 items-center">
+            {/* Copy */}
+            <div className="lg:col-span-7 text-center lg:text-left">
+              <div className="inline-flex items-center gap-2 mb-5 px-3.5 py-1.5 bg-white/10 border border-white/15 rounded-full text-xs sm:text-sm font-medium text-blue-100 backdrop-blur-sm">
+                <HiOutlineLightningBolt className="w-4 h-4 text-emerald-400" />
+                AI-Powered Analysis with Smart Fallback Scoring
               </div>
-            ))}
+              <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight mb-6">
+                Build a Job-Winning Resume &amp;{' '}
+                <span className="text-blue-300">Ace Every Interview</span>
+              </h1>
+              <p className="text-base sm:text-lg text-slate-200 mb-8 max-w-2xl mx-auto lg:mx-0 leading-relaxed">
+                Score your resume against real job descriptions, test edits live with instant re-scoring, practice resume-tailored mock interviews, and track your career readiness in one workspace.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-3.5 justify-center lg:justify-start">
+                {isAuthenticated ? (
+                  <Link
+                    to="/dashboard"
+                    className="inline-flex items-center justify-center gap-2 bg-white text-primary-800 font-bold py-3.5 px-7 rounded-xl hover:bg-blue-50 transition-all shadow-lg text-base"
+                  >
+                    Go to Dashboard
+                    <HiOutlineArrowRight className="w-5 h-5" />
+                  </Link>
+                ) : (
+                  <>
+                    <Link
+                      to="/register"
+                      className="inline-flex items-center justify-center gap-2 bg-white text-primary-800 font-bold py-3.5 px-7 rounded-xl hover:bg-blue-50 transition-all shadow-lg text-base"
+                    >
+                      Get Started Free
+                      <HiOutlineArrowRight className="w-5 h-5" />
+                    </Link>
+                    <Link
+                      to="/login"
+                      className="inline-flex items-center justify-center border border-white/30 text-white font-semibold py-3.5 px-7 rounded-xl hover:bg-white/10 transition-all text-base"
+                    >
+                      Sign In
+                    </Link>
+                  </>
+                )}
+              </div>
+
+              <div className="mt-10 grid grid-cols-3 gap-4 max-w-md mx-auto lg:mx-0 text-center lg:text-left">
+                <div>
+                  <div className="text-2xl font-bold text-white">5-Factor</div>
+                  <div className="text-xs text-slate-300">ATS Engine</div>
+                </div>
+                <div>
+                  <div className="text-2xl font-bold text-white">8 Roles</div>
+                  <div className="text-xs text-slate-300">Tailored Prep</div>
+                </div>
+                <div>
+                  <div className="text-2xl font-bold text-white">5-Axis</div>
+                  <div className="text-xs text-slate-300">Interview Rubric</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Product Preview Card */}
+            <div className="lg:col-span-5" aria-hidden="true">
+              <div className="bg-white text-slate-900 rounded-2xl shadow-2xl border border-white/20 p-6 space-y-5 max-w-md mx-auto">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-semibold text-primary-700 uppercase tracking-wide">
+                      Sample Analysis
+                    </p>
+                    <p className="text-sm font-bold text-slate-900">Senior_Frontend_Resume.pdf</p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">
+                    +14 after edits
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-around py-2 bg-slate-50 rounded-xl border border-slate-100">
+                  <ScoreRing score={86} size={96} suffix="%" label="ATS Score" />
+                  <ScoreRing score={82} size={82} suffix="%" label="Interview" />
+                </div>
+
+                <div className="space-y-2 text-xs">
+                  {[
+                    { label: 'Keyword Match', val: 88, color: 'bg-emerald-500' },
+                    { label: 'Formatting & Readability', val: 92, color: 'bg-blue-500' },
+                    { label: 'Action Verbs & Impact', val: 76, color: 'bg-indigo-500' },
+                  ].map((m) => (
+                    <div key={m.label}>
+                      <div className="flex justify-between mb-1 font-medium text-slate-700">
+                        <span>{m.label}</span>
+                        <span>{m.val}%</span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                        <div className={`h-full rounded-full ${m.color}`} style={{ width: `${m.val}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {['React', 'TypeScript', 'REST APIs', 'Testing', 'CI/CD'].map((kw) => (
+                    <span
+                      key={kw}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-medium"
+                    >
+                      <HiOutlineCheckCircle className="w-3 h-3" />
+                      {kw}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Features Grid */}
-      <section className="py-20 bg-gray-50">
+      {/* Features */}
+      <section className="py-20 bg-slate-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center mb-16">
-            <h2 className="text-3xl sm:text-4xl font-bold text-gray-900 mb-4">
-              Everything You Need to <span className="gradient-text">Land Your Dream Job</span>
+          <div className="text-center mb-14">
+            <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 mb-3">
+              Everything You Need to <span className="gradient-text">Land Your Next Role</span>
             </h2>
-            <p className="text-lg text-gray-500 max-w-2xl mx-auto">
-              Stop guessing. Let AI analyze your resume, prepare you for interviews, and track your career readiness.
+            <p className="text-base sm:text-lg text-slate-600 max-w-2xl mx-auto">
+              From your first resume scan to your final mock interview, every workflow feeds into one measurable readiness score.
             </p>
           </div>
 
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
-            {features.map((f) => (
-              <div key={f.title} className="card hover:shadow-lg transition-all duration-300 hover:-translate-y-1">
-                <div className="w-14 h-14 bg-primary-100 text-primary-600 rounded-xl flex items-center justify-center mb-4">
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {FEATURES.map((f) => (
+              <div
+                key={f.title}
+                className="card hover:shadow-md hover:border-primary-200 transition-all duration-200"
+              >
+                <div className="w-12 h-12 bg-primary-100 text-primary-700 rounded-xl flex items-center justify-center mb-4">
                   {f.icon}
                 </div>
-                <h3 className="text-lg font-bold text-gray-900 mb-2">{f.title}</h3>
-                <p className="text-gray-500 leading-relaxed">{f.desc}</p>
+                <h3 className="text-lg font-bold text-slate-900 mb-2">{f.title}</h3>
+                <p className="text-sm text-slate-600 leading-relaxed">{f.desc}</p>
               </div>
             ))}
           </div>
@@ -117,25 +223,21 @@ export default function Landing() {
       </section>
 
       {/* How It Works */}
-      <section className="py-20 bg-white">
+      <section className="py-20 bg-white border-y border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center mb-16">
-            <h2 className="text-3xl sm:text-4xl font-bold text-gray-900 mb-4">How It Works</h2>
-            <p className="text-lg text-gray-500">Three simple steps to career success</p>
+          <div className="text-center mb-14">
+            <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 mb-3">How It Works</h2>
+            <p className="text-base sm:text-lg text-slate-600">Three focused steps to stronger applications</p>
           </div>
 
-          <div className="grid md:grid-cols-3 gap-12">
-            {[
-              { step: '01', title: 'Upload Resume', desc: 'Upload your PDF resume and paste the target job description. Our AI extracts and analyzes everything instantly.' },
-              { step: '02', title: 'Get AI Analysis', desc: 'Receive detailed ATS score, missing keywords, improvement suggestions, and section-by-section feedback.' },
-              { step: '03', title: 'Practice & Improve', desc: 'Take AI-powered mock interviews, get scored on every answer, and track your improvement over time.' },
-            ].map((item) => (
+          <div className="grid md:grid-cols-3 gap-10">
+            {STEPS.map((item) => (
               <div key={item.step} className="text-center">
-                <div className="w-16 h-16 bg-primary-600 text-white rounded-2xl flex items-center justify-center mx-auto mb-6 text-xl font-bold">
+                <div className="w-14 h-14 bg-primary-600 text-white rounded-2xl flex items-center justify-center mx-auto mb-5 text-lg font-bold shadow-sm">
                   {item.step}
                 </div>
-                <h3 className="text-xl font-bold text-gray-900 mb-3">{item.title}</h3>
-                <p className="text-gray-500 leading-relaxed">{item.desc}</p>
+                <h3 className="text-lg font-bold text-slate-900 mb-2">{item.title}</h3>
+                <p className="text-sm text-slate-600 leading-relaxed max-w-xs mx-auto">{item.desc}</p>
               </div>
             ))}
           </div>
@@ -143,15 +245,18 @@ export default function Landing() {
       </section>
 
       {/* CTA */}
-      <section className="py-16 bg-primary-600">
+      <section className="py-16 bg-gradient-to-r from-primary-700 to-indigo-700 text-white">
         <div className="max-w-4xl mx-auto text-center px-4">
-          <h2 className="text-3xl font-bold text-white mb-4">Ready to Accelerate Your Career?</h2>
-          <p className="text-blue-100 mb-8 text-lg">Join now and start preparing smarter with AI-powered tools.</p>
+          <h2 className="text-3xl font-bold mb-3">Ready to Sharpen Your Next Application?</h2>
+          <p className="text-blue-100 mb-7 text-base sm:text-lg">
+            Upload your resume, close keyword gaps, and walk into your interview prepared.
+          </p>
           <Link
             to={isAuthenticated ? '/dashboard' : '/register'}
-            className="inline-block bg-white text-primary-700 font-bold py-3.5 px-10 rounded-xl hover:bg-blue-50 transition-all shadow-lg text-lg"
+            className="inline-flex items-center gap-2 bg-white text-primary-800 font-bold py-3.5 px-9 rounded-xl hover:bg-blue-50 transition-all shadow-lg text-base"
           >
-            {isAuthenticated ? 'Go to Dashboard' : 'Get Started Free'}
+            {isAuthenticated ? 'Open Dashboard' : 'Start Free Today'}
+            <HiOutlineArrowRight className="w-5 h-5" />
           </Link>
         </div>
       </section>

@@ -1,18 +1,33 @@
 const mongoose = require('mongoose');
+const { ROLES, EXPERIENCE_LEVELS, INTERVIEW_FOCUS } = require('../utils/constants');
 
 const questionSchema = new mongoose.Schema({
-  question: { type: String, required: true },
-  type: { type: String, enum: ['technical', 'hr', 'behavioral', 'situational'], default: 'technical' },
-  difficulty: { type: String, enum: ['easy', 'medium', 'hard'], default: 'medium' },
-  answer: { type: String, default: '' },
+  question: { type: String, required: true, maxlength: 2000 },
+  type: {
+    type: String,
+    enum: ['technical', 'hr', 'behavioral', 'situational'],
+    default: 'technical',
+  },
+  difficulty: {
+    type: String,
+    enum: ['easy', 'medium', 'hard'],
+    default: 'medium',
+  },
+  expectedTopics: { type: [String], default: [] },
+  timeLimit: { type: Number, min: 30, max: 900, default: 180 },
+  answer: { type: String, default: '', maxlength: 10000 },
   score: { type: Number, min: 0, max: 10, default: 0 },
-  feedback: { type: String, default: '' },
-  timeSpent: { type: Number, default: 0 }, // seconds
+  feedback: { type: String, default: '', maxlength: 4000 },
+  idealAnswerPoints: { type: [String], default: [] },
+  improvementTips: { type: [String], default: [] },
+  sampleAnswer: { type: String, default: '', maxlength: 3000 },
+  timeSpent: { type: Number, min: 0, max: 3600, default: 0 },
   evaluation: {
     accuracy: { type: Number, min: 0, max: 10, default: 0 },
     clarity: { type: Number, min: 0, max: 10, default: 0 },
     confidence: { type: Number, min: 0, max: 10, default: 0 },
     completeness: { type: Number, min: 0, max: 10, default: 0 },
+    depth: { type: Number, min: 0, max: 10, default: 0 },
   },
 });
 
@@ -26,21 +41,27 @@ const interviewSchema = new mongoose.Schema(
     role: {
       type: String,
       required: true,
-      enum: [
-        'Frontend Developer',
-        'Backend Developer',
-        'Full Stack Developer',
-        'Data Scientist',
-        'DevOps Engineer',
-        'Mobile Developer',
-        'UI/UX Designer',
-        'Product Manager',
-      ],
+      enum: ROLES,
     },
     experienceLevel: {
       type: String,
       required: true,
-      enum: ['Fresher', '1-2 Years', '3-5 Years', 'Senior (5+)'],
+      enum: EXPERIENCE_LEVELS,
+    },
+    mode: {
+      type: String,
+      enum: ['standard', 'resume-tailored'],
+      default: 'standard',
+    },
+    focus: {
+      type: String,
+      enum: INTERVIEW_FOCUS,
+      default: 'mixed',
+    },
+    resumeAnalysisId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ResumeAnalysis',
+      default: null,
     },
     questions: [questionSchema],
     overallScore: {
@@ -52,6 +73,7 @@ const interviewSchema = new mongoose.Schema(
     overallFeedback: {
       type: String,
       default: '',
+      maxlength: 2000,
     },
     status: {
       type: String,
@@ -60,12 +82,24 @@ const interviewSchema = new mongoose.Schema(
     },
     totalTimeTaken: {
       type: Number,
-      default: 0, // seconds
+      min: 0,
+      default: 0,
+    },
+    aiPowered: {
+      type: Boolean,
+      default: false,
+    },
+    usedFallback: {
+      type: Boolean,
+      default: false,
     },
   },
   {
     timestamps: true,
   }
 );
+
+interviewSchema.index({ userId: 1, createdAt: -1 });
+interviewSchema.index({ userId: 1, status: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Interview', interviewSchema);

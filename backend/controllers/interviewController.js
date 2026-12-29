@@ -1,221 +1,627 @@
 const mongoose = require('mongoose');
 const Interview = require('../models/Interview');
+const ResumeAnalysis = require('../models/ResumeAnalysis');
 const { generateInterviewQuestions, evaluateAnswer } = require('../utils/openai');
+const {
+  ROLES,
+  EXPERIENCE_LEVELS,
+  INTERVIEW_FOCUS,
+  isNonEmptyString,
+  isValidObjectId,
+  clampScore,
+  clampNumber,
+  parsePagination,
+  buildOverallFeedback,
+} = require('../utils/constants');
+
+function serializeInterview(doc) {
+  const id = doc._id.toString();
+  const questions = (doc.questions || []).map((q) => {
+    const qid = q._id.toString();
+    return {
+      _id: qid,
+      id: qid,
+      question: q.question,
+      type: q.type,
+      difficulty: q.difficulty,
+      expectedTopics: q.expectedTopics || [],
+      timeLimit: q.timeLimit ?? 180,
+      answer: q.answer || '',
+      score: q.score ?? 0,
+      feedback: q.feedback || '',
+      idealAnswerPoints: q.idealAnswerPoints || [],
+      improvementTips: q.improvementTips || [],
+      sampleAnswer: q.sampleAnswer || '',
+      timeSpent: q.timeSpent ?? 0,
+      evaluation: {
+        accuracy: q.evaluation?.accuracy ?? 0,
+        clarity: q.evaluation?.clarity ?? 0,
+        confidence: q.evaluation?.confidence ?? 0,
+        completeness: q.evaluation?.completeness ?? 0,
+        depth: q.evaluation?.depth ?? 0,
+      },
+    };
+  });
+
+  return {
+    _id: id,
+    id,
+    role: doc.role,
+    experienceLevel: doc.experienceLevel,
+    mode: doc.mode || 'standard',
+    focus: doc.focus || 'mixed',
+    resumeAnalysisId: doc.resumeAnalysisId ? doc.resumeAnalysisId.toString() : null,
+    questions,
+    overallScore: doc.overallScore ?? 0,
+    overallFeedback: doc.overallFeedback || '',
+    status: doc.status,
+    totalTimeTaken: doc.totalTimeTaken ?? 0,
+    aiPowered: Boolean(doc.aiPowered),
+    usedFallback: Boolean(doc.usedFallback),
+    createdAt: doc.createdAt,
+  };
+}
+
+function buildFallbackEvaluation(answer, questionText) {
+  const trimmed = answer.trim();
+  const words = trimmed.split(/\s+/).filter(Boolean).length;
+  const hasStructure = /\b(first|second|because|example|result|for instance|trade-?off|therefore|however)\b/i.test(trimmed);
+
+  // Length + structure heuristic so short/empty-ish answers don't falsely earn 5/10
+  let base = 2;
+  if (words >= 80) base = 6;
+  else if (words >= 45) base = 5;
+  else if (words >= 20) base = 4;
+  else if (words >= 10) base = 3;
+
+  if (hasStructure && words >= 20) base = Math.min(7, base + 1);
+
+  return {
+    score: base,
+    accuracy: base,
+    clarity: hasStructure ? Math.min(7, base + 1) : base,
+    confidence: words >= 30 ? base : Math.max(2, base - 1),
+    completeness: words >= 60 ? base : Math.max(1, base - 1),
+    depth: words >= 80 ? base : Math.max(1, base - 1),
+    feedback:
+      'AI evaluation is temporarily unavailable, so this score reflects an automated length and structure estimate only. ' +
+      (words < 30
+        ? 'Expand your answer with concrete reasoning, technical details, and a specific example.'
+        : 'Consider reviewing your answer against core concepts and real-world trade-offs for this question.'),
+    idealAnswerPoints: [
+      `Directly address the core concept in: "${questionText.slice(0, 80)}${questionText.length > 80 ? '...' : ''}"`,
+      'Walk through concrete trade-offs or step-by-step reasoning',
+      'Include a measurable example from your own work or projects',
+    ],
+    improvementTips: [
+      'Use a clear structure (Context -> Approach -> Outcome) so reviewers can follow easily.',
+      'Quantify results or constraints whenever possible.',
+    ],
+    sampleAnswer: '',
+  };
+}
 
 /**
  * @route   POST /api/interview/start
- * @desc    Start a new interview session — AI generates questions
+ * @desc    Start a new interview session (validates enums/count/focus BEFORE OpenAI)
  */
-exports.startInterview = async (req, res) => {
+exports.startInterview = async (req, res, next) => {
   try {
-    const { role, experienceLevel } = req.body;
+    const {
+      role,
+      experienceLevel,
+      questionCount = 5,
+      focus = 'mixed',
+      resumeAnalysisId = null,
+    } = req.body || {};
 
-    if (!role || !experienceLevel) {
-      return res.status(400).json({ success: false, message: 'Role and experience level are required' });
+    if (typeof role !== 'string' || !ROLES.includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a valid role',
+        code: 'VALIDATION_ERROR',
+      });
     }
 
-    // Generate questions using AI
+    if (typeof experienceLevel !== 'string' || !EXPERIENCE_LEVELS.includes(experienceLevel)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a valid experience level',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const parsedCount = Number(questionCount);
+    if (!Number.isInteger(parsedCount) || parsedCount < 3 || parsedCount > 8) {
+      return res.status(400).json({
+        success: false,
+        message: 'Question count must be an integer between 3 and 8',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (typeof focus !== 'string' || !INTERVIEW_FOCUS.includes(focus)) {
+      return res.status(400).json({
+        success: false,
+        message: `Focus must be one of: ${INTERVIEW_FOCUS.join(', ')}`,
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    let resumeContext = null;
+    let linkedAnalysisId = null;
+    if (resumeAnalysisId !== null && resumeAnalysisId !== '' && resumeAnalysisId !== undefined) {
+      if (!isValidObjectId(resumeAnalysisId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid resume analysis ID',
+          code: 'INVALID_ID',
+        });
+      }
+      const analysis = await ResumeAnalysis.findOne({
+        _id: resumeAnalysisId,
+        userId: req.user._id,
+      })
+        .select('resumeText jobDescription missingKeywords')
+        .lean();
+
+      if (!analysis) {
+        return res.status(404).json({
+          success: false,
+          message: 'Selected resume analysis not found',
+          code: 'NOT_FOUND',
+        });
+      }
+      resumeContext = analysis;
+      linkedAnalysisId = analysis._id;
+    }
+
+    const mode = resumeContext ? 'resume-tailored' : 'standard';
+
     let questions;
+    let aiPowered = false;
+    let usedFallback = false;
+
     try {
-      questions = await generateInterviewQuestions(role, experienceLevel, 5);
+      questions = await generateInterviewQuestions(role, experienceLevel, parsedCount, {
+        focus,
+        resumeContext,
+      });
+      if (questions && questions.length > 0) {
+        aiPowered = true;
+      }
     } catch (aiError) {
-      console.error('AI question generation failed, using fallback:', aiError.message);
-      questions = getFallbackQuestions(role, experienceLevel);
+      console.warn('AI question generation unavailable (using curated fallback):', aiError.message);
     }
 
     if (!questions || questions.length === 0) {
-      questions = getFallbackQuestions(role, experienceLevel);
+      usedFallback = true;
+      questions = getFallbackQuestions(role, experienceLevel, parsedCount, focus, resumeContext);
     }
 
-    // Create interview session
     const interview = await Interview.create({
       userId: req.user._id,
       role,
       experienceLevel,
+      mode,
+      focus,
+      resumeAnalysisId: linkedAnalysisId,
       questions: questions.map((q) => ({
         question: q.question,
         type: q.type || 'technical',
         difficulty: q.difficulty || 'medium',
+        expectedTopics: q.expectedTopics || [],
+        timeLimit: q.timeLimit || 180,
       })),
       status: 'in-progress',
+      aiPowered,
+      usedFallback,
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       data: {
-        id: interview._id,
+        _id: interview._id.toString(),
+        id: interview._id.toString(),
         role: interview.role,
         experienceLevel: interview.experienceLevel,
+        mode: interview.mode,
+        focus: interview.focus,
+        status: interview.status,
+        resumeAnalysisId: interview.resumeAnalysisId ? interview.resumeAnalysisId.toString() : null,
         questions: interview.questions.map((q) => ({
-          id: q._id,
+          id: q._id.toString(),
           question: q.question,
           type: q.type,
           difficulty: q.difficulty,
+          expectedTopics: q.expectedTopics || [],
+          timeLimit: q.timeLimit ?? 180,
         })),
-        status: interview.status,
+        aiPowered: interview.aiPowered,
+        usedFallback: interview.usedFallback,
+        createdAt: interview.createdAt,
       },
     });
   } catch (error) {
-    console.error('Start interview error:', error);
-    res.status(500).json({ success: false, message: 'Failed to start interview', error: error.message });
+    return next(error);
   }
 };
 
 /**
  * @route   POST /api/interview/evaluate
- * @desc    Evaluate a single answer
+ * @desc    Evaluate a single answer with atomic write and duplicate-submission protection
  */
-exports.evaluateInterviewAnswer = async (req, res) => {
+exports.evaluateInterviewAnswer = async (req, res, next) => {
   try {
-    const { interviewId, questionId, answer, timeSpent } = req.body;
+    const { interviewId, questionId, answer, timeSpent } = req.body || {};
 
-    if (!interviewId || !questionId || !answer) {
-      return res.status(400).json({ success: false, message: 'Interview ID, question ID, and answer are required' });
+    if (!isValidObjectId(interviewId) || !isValidObjectId(questionId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid interview ID and question ID are required',
+        code: 'INVALID_ID',
+      });
     }
 
+    if (!isNonEmptyString(answer) || answer.trim().length < 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide an answer of at least 5 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const trimmedAnswer = answer.trim();
+    if (trimmedAnswer.length > 10000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Answer must be at most 10,000 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const safeTimeSpent = Math.round(clampNumber(Number(timeSpent), 0, 3600, 0));
+
+    // Pre-check ownership, status, and whether this question was already submitted
     const interview = await Interview.findOne({
       _id: interviewId,
       userId: req.user._id,
-    });
+    }).lean();
 
     if (!interview) {
-      return res.status(404).json({ success: false, message: 'Interview not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Interview not found',
+        code: 'NOT_FOUND',
+      });
     }
 
-    // Find the question
-    const question = interview.questions.id(questionId);
-    if (!question) {
-      return res.status(404).json({ success: false, message: 'Question not found' });
+    if (interview.status === 'completed') {
+      return res.status(409).json({
+        success: false,
+        message: 'This interview is already completed and cannot be modified',
+        code: 'INTERVIEW_COMPLETED',
+      });
     }
 
-    // Evaluate with AI
-    let evaluation;
+    const targetQuestion = interview.questions.find((q) => q._id.toString() === questionId);
+    if (!targetQuestion) {
+      return res.status(404).json({
+        success: false,
+        message: 'Question not found',
+        code: 'NOT_FOUND',
+      });
+    }
+
+    if (targetQuestion.answer && targetQuestion.answer.trim().length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'This question has already been evaluated',
+        code: 'ALREADY_ANSWERED',
+      });
+    }
+
+    let rawEval;
+    let aiPowered = false;
+    let usedFallback = false;
+
     try {
-      evaluation = await evaluateAnswer(
-        question.question,
-        answer,
+      rawEval = await evaluateAnswer(
+        targetQuestion.question,
+        trimmedAnswer,
         interview.role,
         interview.experienceLevel
       );
+      aiPowered = true;
     } catch (aiError) {
-      console.error('AI evaluation failed, using basic scoring:', aiError.message);
-      evaluation = {
-        score: 5,
-        accuracy: 5,
-        clarity: 5,
-        confidence: 5,
-        completeness: 5,
-        feedback: 'Unable to perform AI evaluation at this time. Your answer has been recorded.',
-        idealAnswerPoints: [],
-        improvementTips: [],
-      };
+      usedFallback = true;
+      console.warn('AI evaluation unavailable (using heuristic fallback):', aiError.message);
+      rawEval = buildFallbackEvaluation(trimmedAnswer, targetQuestion.question);
     }
 
-    // Update question with answer and evaluation
-    question.answer = answer;
-    question.timeSpent = timeSpent || 0;
-    question.score = evaluation.score || 5;
-    question.feedback = evaluation.feedback || '';
-    question.evaluation = {
-      accuracy: evaluation.accuracy || 5,
-      clarity: evaluation.clarity || 5,
-      confidence: evaluation.confidence || 5,
-      completeness: evaluation.completeness || 5,
-    };
+    // Never use `|| 5` — legitimate 0 scores must be preserved!
+    const score = clampScore(rawEval.score, 5, 10);
+    const accuracy = clampScore(rawEval.accuracy, score, 10);
+    const clarity = clampScore(rawEval.clarity, score, 10);
+    const confidence = clampScore(rawEval.confidence, score, 10);
+    const completeness = clampScore(rawEval.completeness, score, 10);
+    const depth = clampScore(rawEval.depth, score, 10);
+    const feedback = typeof rawEval.feedback === 'string' ? rawEval.feedback.slice(0, 4000) : '';
+    const idealAnswerPoints = Array.isArray(rawEval.idealAnswerPoints) ? rawEval.idealAnswerPoints.slice(0, 8) : [];
+    const improvementTips = Array.isArray(rawEval.improvementTips) ? rawEval.improvementTips.slice(0, 8) : [];
+    const sampleAnswer = typeof rawEval.sampleAnswer === 'string' ? rawEval.sampleAnswer.slice(0, 3000) : '';
 
-    // Check if all questions answered
-    const allAnswered = interview.questions.every((q) => q.answer && q.answer.length > 0);
+    // Atomic positional update prevents concurrent /evaluate calls from clobbering each other
+    const updated = await Interview.findOneAndUpdate(
+      {
+        _id: interviewId,
+        userId: req.user._id,
+        status: 'in-progress',
+        questions: {
+          $elemMatch: {
+            _id: new mongoose.Types.ObjectId(questionId),
+            $or: [{ answer: '' }, { answer: { $exists: false } }],
+          },
+        },
+      },
+      {
+        $set: {
+          'questions.$.answer': trimmedAnswer,
+          'questions.$.timeSpent': safeTimeSpent,
+          'questions.$.score': score,
+          'questions.$.feedback': feedback,
+          'questions.$.idealAnswerPoints': idealAnswerPoints,
+          'questions.$.improvementTips': improvementTips,
+          'questions.$.sampleAnswer': sampleAnswer,
+          'questions.$.evaluation': {
+            accuracy,
+            clarity,
+            confidence,
+            completeness,
+            depth,
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        message: 'Question was already submitted or interview was closed',
+        code: 'CONFLICT',
+      });
+    }
+
+    const totalQuestions = updated.questions.length;
+    const allAnswered =
+      totalQuestions > 0 && updated.questions.every((q) => q.answer && q.answer.trim().length > 0);
+
+    let overallScore = null;
+    let overallFeedback = null;
+    let interviewCompleted = false;
 
     if (allAnswered) {
-      interview.status = 'completed';
+      const sumScore = updated.questions.reduce((sum, q) => sum + (q.score ?? 0), 0);
+      overallScore = Math.round((sumScore / totalQuestions) * 10);
+      const totalTimeTaken = updated.questions.reduce((sum, q) => sum + (q.timeSpent || 0), 0);
+      overallFeedback = buildOverallFeedback(overallScore);
 
-      // Calculate overall score
-      const scores = interview.questions.map((q) => q.score);
-      interview.overallScore = Math.round(
-        (scores.reduce((sum, s) => sum + s, 0) / scores.length) * 10
+      await Interview.findOneAndUpdate(
+        { _id: interviewId, userId: req.user._id, status: 'in-progress' },
+        {
+          $set: {
+            status: 'completed',
+            overallScore,
+            totalTimeTaken,
+            overallFeedback,
+          },
+        }
       );
-
-      interview.totalTimeTaken = interview.questions.reduce((sum, q) => sum + (q.timeSpent || 0), 0);
-
-      // Generate overall feedback
-      const avgScore = interview.overallScore / 10;
-      if (avgScore >= 8) {
-        interview.overallFeedback = 'Excellent performance! You demonstrated strong knowledge and clear communication. Keep up the great work!';
-      } else if (avgScore >= 6) {
-        interview.overallFeedback = 'Good performance with room for improvement. Focus on providing more detailed answers with specific examples.';
-      } else if (avgScore >= 4) {
-        interview.overallFeedback = 'Average performance. Work on strengthening your fundamentals and practice articulating your thoughts more clearly.';
-      } else {
-        interview.overallFeedback = 'Needs improvement. Focus on building core knowledge for this role and practice answering questions with structured responses.';
-      }
+      interviewCompleted = true;
     }
 
-    await interview.save();
-
-    res.json({
+    return res.json({
       success: true,
       data: {
         questionId,
-        score: evaluation.score,
-        feedback: evaluation.feedback,
-        evaluation: {
-          accuracy: evaluation.accuracy,
-          clarity: evaluation.clarity,
-          confidence: evaluation.confidence,
-          completeness: evaluation.completeness,
-        },
-        idealAnswerPoints: evaluation.idealAnswerPoints || [],
-        improvementTips: evaluation.improvementTips || [],
-        interviewCompleted: allAnswered,
-        overallScore: allAnswered ? interview.overallScore : null,
-        overallFeedback: allAnswered ? interview.overallFeedback : null,
+        score,
+        evaluation: { accuracy, clarity, confidence, completeness, depth },
+        feedback,
+        improvementTips,
+        idealAnswerPoints,
+        sampleAnswer,
+        interviewCompleted,
+        overallScore,
+        overallFeedback,
+        aiPowered,
+        usedFallback,
       },
     });
   } catch (error) {
-    console.error('Evaluate error:', error);
-    res.status(500).json({ success: false, message: 'Evaluation failed', error: error.message });
+    return next(error);
   }
 };
 
 /**
- * @route   GET /api/interview/history
- * @desc    Get interview history
+ * @route   POST /api/interview/:id/finish
+ * @desc    End an in-progress interview early (>= 1 answered question)
  */
-exports.getHistory = async (req, res) => {
+exports.finishInterview = async (req, res, next) => {
   try {
-    const interviews = await Interview.find({ userId: req.user._id })
-      .select('role experienceLevel overallScore status createdAt')
-      .sort({ createdAt: -1 })
-      .limit(20);
-
-    res.json({ success: true, data: interviews });
-  } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
-  }
-};
-
-/**
- * @route   GET /api/interview/:id
- * @desc    Get specific interview details
- */
-exports.getInterview = async (req, res) => {
-  try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ success: false, message: 'Invalid interview ID' });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid interview ID',
+        code: 'INVALID_ID',
+      });
     }
 
     const interview = await Interview.findOne({
       _id: req.params.id,
       userId: req.user._id,
-    });
+    }).lean();
 
     if (!interview) {
-      return res.status(404).json({ success: false, message: 'Interview not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Interview not found',
+        code: 'NOT_FOUND',
+      });
     }
 
-    res.json({ success: true, data: interview });
+    if (interview.status === 'completed') {
+      return res.status(409).json({
+        success: false,
+        message: 'Interview is already completed',
+        code: 'INTERVIEW_COMPLETED',
+      });
+    }
+
+    const answered = interview.questions.filter((q) => q.answer && q.answer.trim().length > 0);
+    if (answered.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Answer at least one question before finishing the interview',
+        code: 'NO_ANSWERS',
+      });
+    }
+
+    const sumScore = answered.reduce((sum, q) => sum + (q.score ?? 0), 0);
+    const overallScore = Math.round((sumScore / answered.length) * 10);
+    const totalTimeTaken = answered.reduce((sum, q) => sum + (q.timeSpent || 0), 0);
+    const overallFeedback =
+      `Completed early (${answered.length}/${interview.questions.length} questions answered). ` +
+      buildOverallFeedback(overallScore);
+
+    const updated = await Interview.findOneAndUpdate(
+      { _id: req.params.id, userId: req.user._id, status: 'in-progress' },
+      {
+        $set: {
+          status: 'completed',
+          overallScore,
+          totalTimeTaken,
+          overallFeedback,
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        message: 'Interview was already finished',
+        code: 'INTERVIEW_COMPLETED',
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: serializeInterview(updated),
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
+    return next(error);
+  }
+};
+
+/**
+ * @route   GET /api/interview/history
+ * @desc    Paginated, filterable interview history
+ */
+exports.getHistory = async (req, res, next) => {
+  try {
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const filter = { userId: req.user._id };
+
+    if (typeof req.query.role === 'string' && ROLES.includes(req.query.role)) {
+      filter.role = req.query.role;
+    }
+
+    if (req.query.status === 'in-progress' || req.query.status === 'completed') {
+      filter.status = req.query.status;
+    }
+
+    const [rows, total] = await Promise.all([
+      Interview.find(filter)
+        .select(
+          'role experienceLevel mode focus status overallScore totalTimeTaken aiPowered createdAt questions.answer'
+        )
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Interview.countDocuments(filter),
+    ]);
+
+    const data = rows.map((row) => {
+      const id = row._id.toString();
+      const qs = Array.isArray(row.questions) ? row.questions : [];
+      const answeredCount = qs.filter((q) => typeof q.answer === 'string' && q.answer.trim().length > 0).length;
+      return {
+        _id: id,
+        id,
+        role: row.role,
+        experienceLevel: row.experienceLevel,
+        mode: row.mode || 'standard',
+        focus: row.focus || 'mixed',
+        status: row.status,
+        overallScore: row.overallScore ?? 0,
+        totalQuestions: qs.length,
+        answeredCount,
+        totalTimeTaken: row.totalTimeTaken ?? 0,
+        aiPowered: Boolean(row.aiPowered),
+        createdAt: row.createdAt,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit) || 1,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @route   GET /api/interview/:id
+ * @desc    Get specific interview details including all question feedback
+ */
+exports.getInterview = async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid interview ID',
+        code: 'INVALID_ID',
+      });
+    }
+
+    const interview = await Interview.findOne({
+      _id: req.params.id,
+      userId: req.user._id,
+    }).lean();
+
+    if (!interview) {
+      return res.status(404).json({
+        success: false,
+        message: 'Interview not found',
+        code: 'NOT_FOUND',
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: serializeInterview(interview),
+    });
+  } catch (error) {
+    return next(error);
   }
 };
 
@@ -223,10 +629,14 @@ exports.getInterview = async (req, res) => {
  * @route   DELETE /api/interview/:id
  * @desc    Delete an interview session
  */
-exports.deleteInterview = async (req, res) => {
+exports.deleteInterview = async (req, res, next) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ success: false, message: 'Invalid interview ID' });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid interview ID',
+        code: 'INVALID_ID',
+      });
     }
 
     const interview = await Interview.findOneAndDelete({
@@ -235,131 +645,216 @@ exports.deleteInterview = async (req, res) => {
     });
 
     if (!interview) {
-      return res.status(404).json({ success: false, message: 'Interview not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Interview not found',
+        code: 'NOT_FOUND',
+      });
     }
 
-    res.json({ success: true, message: 'Interview deleted successfully' });
+    return res.json({
+      success: true,
+      message: 'Interview deleted successfully',
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
+    return next(error);
   }
 };
 
 /**
  * @route   GET /api/interview/analytics/summary
- * @desc    Get analytics data for the user
+ * @desc    Backward-compatible interview analytics using MongoDB aggregation
  */
-exports.getAnalytics = async (req, res) => {
+exports.getAnalytics = async (req, res, next) => {
   try {
-    const interviews = await Interview.find({
-      userId: req.user._id,
-      status: 'completed',
-    }).sort({ createdAt: -1 });
+    const [result] = await Interview.aggregate([
+      {
+        $match: {
+          userId: new mongoose.Types.ObjectId(req.user._id),
+          status: 'completed',
+        },
+      },
+      { $sort: { createdAt: -1 } },
+      {
+        $facet: {
+          summary: [
+            {
+              $group: {
+                _id: null,
+                totalInterviews: { $sum: 1 },
+                avgScore: { $avg: '$overallScore' },
+              },
+            },
+          ],
+          scoreTrend: [
+            { $limit: 10 },
+            {
+              $project: {
+                _id: 0,
+                date: '$createdAt',
+                score: '$overallScore',
+                role: '$role',
+              },
+            },
+          ],
+          byRole: [
+            {
+              $group: {
+                _id: '$role',
+                avgScore: { $avg: '$overallScore' },
+                count: { $sum: 1 },
+              },
+            },
+            {
+              $project: {
+                _id: 0,
+                role: '$_id',
+                avgScore: { $round: ['$avgScore', 0] },
+                count: 1,
+              },
+            },
+            { $sort: { count: -1, avgScore: -1 } },
+          ],
+        },
+      },
+    ]);
 
-    const totalInterviews = interviews.length;
-    const avgScore =
-      totalInterviews > 0
-        ? Math.round(interviews.reduce((sum, i) => sum + i.overallScore, 0) / totalInterviews)
-        : 0;
+    const summary = result?.summary?.[0] || { totalInterviews: 0, avgScore: 0 };
+    const scoreTrend = (result?.scoreTrend || []).slice().reverse();
 
-    // Score trend (last 10)
-    const scoreTrend = interviews.slice(0, 10).map((i) => ({
-      date: i.createdAt,
-      score: i.overallScore,
-      role: i.role,
-    })).reverse();
-
-    // Performance by role
-    const rolePerformance = {};
-    interviews.forEach((i) => {
-      if (!rolePerformance[i.role]) {
-        rolePerformance[i.role] = { total: 0, count: 0 };
-      }
-      rolePerformance[i.role].total += i.overallScore;
-      rolePerformance[i.role].count += 1;
-    });
-
-    const byRole = Object.entries(rolePerformance).map(([role, data]) => ({
-      role,
-      avgScore: Math.round(data.total / data.count),
-      count: data.count,
-    }));
-
-    res.json({
+    return res.json({
       success: true,
       data: {
-        totalInterviews,
-        avgScore,
+        totalInterviews: summary.totalInterviews,
+        avgScore: Math.round(summary.avgScore || 0),
         scoreTrend,
-        byRole,
+        byRole: result?.byRole || [],
       },
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
+    return next(error);
   }
 };
 
 /**
- * Fallback questions when AI is unavailable
+ * Experience-level & focus-aware curated fallback questions
  */
-function getFallbackQuestions(role, experienceLevel) {
-  const questionBank = {
+function getFallbackQuestions(role, experienceLevel, count = 5, focus = 'mixed', resumeContext = null) {
+  const isSenior = experienceLevel === '3-5 Years' || experienceLevel === 'Senior (5+)';
+  const difficulty = isSenior ? 'hard' : experienceLevel === '1-2 Years' ? 'medium' : 'easy';
+
+  const techBank = {
     'Frontend Developer': [
-      { question: 'Explain the difference between CSS Flexbox and Grid. When would you use each?', type: 'technical', difficulty: 'medium' },
-      { question: 'What is the Virtual DOM in React and how does it improve performance?', type: 'technical', difficulty: 'medium' },
-      { question: 'Explain closures in JavaScript with a practical example.', type: 'technical', difficulty: 'medium' },
-      { question: 'Tell me about a challenging bug you fixed and how you approached debugging it.', type: 'behavioral', difficulty: 'medium' },
-      { question: 'Where do you see yourself in 3 years and how does this role fit your career goals?', type: 'hr', difficulty: 'easy' },
+      { question: 'Explain the difference between CSS Flexbox and Grid and when you would choose each.', type: 'technical', difficulty: 'easy', expectedTopics: ['layout', '1D vs 2D', 'responsiveness'] },
+      { question: 'How does React reconciliation work and how do you avoid unnecessary re-renders?', type: 'technical', difficulty: 'medium', expectedTopics: ['keys', 'memoization', 'state colocation'] },
+      { question: 'Explain JavaScript closures and the event loop with a practical frontend bug they can cause.', type: 'technical', difficulty: 'medium', expectedTopics: ['closures', 'microtasks', 'stale state'] },
+      { question: 'How would you optimize Core Web Vitals (LCP, INP, CLS) on a content-heavy SPA?', type: 'technical', difficulty: 'hard', expectedTopics: ['code splitting', 'caching', 'layout shift'] },
+      { question: 'Design a reusable, accessible autocomplete/combobox component handling keyboard navigation and async search.', type: 'technical', difficulty: 'hard', expectedTopics: ['ARIA', 'debouncing', 'race conditions'] },
     ],
     'Backend Developer': [
-      { question: 'Explain the difference between SQL and NoSQL databases. When would you choose one over the other?', type: 'technical', difficulty: 'medium' },
-      { question: 'What is RESTful API design? Explain the key principles.', type: 'technical', difficulty: 'medium' },
-      { question: 'How do you handle authentication and authorization in a web application?', type: 'technical', difficulty: 'medium' },
-      { question: 'Describe a time you had to optimize a slow database query. What was your approach?', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you handle disagreements with team members about technical decisions?', type: 'hr', difficulty: 'easy' },
+      { question: 'Explain the difference between SQL and NoSQL databases and how you decide between them.', type: 'technical', difficulty: 'easy', expectedTopics: ['transactions', 'schema', 'query patterns'] },
+      { question: 'What principles make a RESTful API reliable, idempotent, and easy to evolve?', type: 'technical', difficulty: 'medium', expectedTopics: ['status codes', 'idempotency', 'pagination'] },
+      { question: 'How do you design secure authentication, authorization, and token revocation in a web API?', type: 'technical', difficulty: 'medium', expectedTopics: ['JWT', 'RBAC', 'revocation'] },
+      { question: 'How would you diagnose and optimize a slow database query causing p99 latency spikes?', type: 'technical', difficulty: 'hard', expectedTopics: ['indexes', 'explain plan', 'N+1'] },
+      { question: 'Design a rate limiter that works consistently across multiple stateless API instances.', type: 'technical', difficulty: 'hard', expectedTopics: ['Redis', 'sliding window', 'fail-open'] },
     ],
     'Full Stack Developer': [
-      { question: 'Explain the complete request-response cycle in a web application.', type: 'technical', difficulty: 'medium' },
-      { question: 'How would you design a scalable real-time chat application?', type: 'technical', difficulty: 'hard' },
-      { question: 'What are the key security considerations when building a full-stack application?', type: 'technical', difficulty: 'medium' },
-      { question: 'Tell me about a project you built end-to-end. What were the biggest challenges?', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you prioritize tasks when working on multiple features simultaneously?', type: 'hr', difficulty: 'easy' },
+      { question: 'Walk through the complete lifecycle of an authenticated HTTP request from browser to database and back.', type: 'technical', difficulty: 'easy', expectedTopics: ['DNS/TLS', 'CORS', 'middleware', 'DB'] },
+      { question: 'What are the most critical security vulnerabilities in modern full-stack web apps and how do you mitigate them?', type: 'technical', difficulty: 'medium', expectedTopics: ['XSS', 'CSRF', 'injection', 'auth'] },
+      { question: 'How do you keep API contracts and validation synchronized between frontend and backend?', type: 'technical', difficulty: 'medium', expectedTopics: ['schemas', 'error envelopes', 'versioning'] },
+      { question: 'Design a scalable real-time notification system supporting both online sockets and offline catch-up.', type: 'technical', difficulty: 'hard', expectedTopics: ['WebSockets', 'queues', 'idempotency'] },
+      { question: 'How do you approach zero-downtime database migrations in a continuously deployed full-stack app?', type: 'technical', difficulty: 'hard', expectedTopics: ['expand-contract', 'backfill', 'rollback'] },
     ],
     'Data Scientist': [
-      { question: 'Explain the bias-variance tradeoff in machine learning.', type: 'technical', difficulty: 'medium' },
-      { question: 'How do you handle missing data in a dataset? What techniques do you use?', type: 'technical', difficulty: 'medium' },
-      { question: 'Explain the difference between supervised and unsupervised learning with examples.', type: 'technical', difficulty: 'medium' },
-      { question: 'Describe a data science project that had a significant business impact.', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you communicate complex technical findings to non-technical stakeholders?', type: 'hr', difficulty: 'easy' },
+      { question: 'Explain the bias-variance tradeoff and how you detect underfitting vs overfitting.', type: 'technical', difficulty: 'easy', expectedTopics: ['cross-validation', 'regularization', 'curves'] },
+      { question: 'How do you handle missing data and class imbalance in a real-world tabular dataset?', type: 'technical', difficulty: 'medium', expectedTopics: ['imputation', 'SMOTE', 'PR-AUC'] },
+      { question: 'Compare precision, recall, F1, and ROC-AUC. Which metric would you pick for fraud detection?', type: 'technical', difficulty: 'medium', expectedTopics: ['false negatives', 'thresholds', 'cost'] },
+      { question: 'How do you design and evaluate an online A/B test when novelty effects or interference exist?', type: 'technical', difficulty: 'hard', expectedTopics: ['power', 'guardrails', 'randomization'] },
+      { question: 'How would you monitor a production ML model for data drift and decide when to retrain?', type: 'technical', difficulty: 'hard', expectedTopics: ['PSI', 'shadow mode', 'feedback loops'] },
     ],
     'DevOps Engineer': [
-      { question: 'Explain the difference between containerization and virtualization. When would you use Docker vs VMs?', type: 'technical', difficulty: 'medium' },
-      { question: 'Describe a CI/CD pipeline you have set up. What tools did you use and why?', type: 'technical', difficulty: 'medium' },
-      { question: 'How would you monitor a production application? What metrics would you track?', type: 'technical', difficulty: 'medium' },
-      { question: 'Tell me about a time a production system went down. How did you handle the incident?', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you stay updated with rapidly evolving DevOps tools and practices?', type: 'hr', difficulty: 'easy' },
+      { question: 'Explain the difference between containers and virtual machines and when each is appropriate.', type: 'technical', difficulty: 'easy', expectedTopics: ['isolation', 'kernel', 'density'] },
+      { question: 'Describe a CI/CD pipeline with automated checks, secret handling, and safe rollback steps.', type: 'technical', difficulty: 'medium', expectedTopics: ['tests', 'artifacts', 'canary'] },
+      { question: 'Which golden signals and alerting rules do you prioritize when monitoring a production API?', type: 'technical', difficulty: 'medium', expectedTopics: ['latency', 'errors', 'saturation', 'SLOs'] },
+      { question: 'How would you debug intermittent 502 errors between a load balancer and Kubernetes pods?', type: 'technical', difficulty: 'hard', expectedTopics: ['readiness probes', 'keep-alive', 'OOMKill'] },
+      { question: 'How do you manage Infrastructure as Code drift and multi-environment state securely?', type: 'technical', difficulty: 'hard', expectedTopics: ['Terraform state', 'locking', 'least privilege'] },
     ],
     'Mobile Developer': [
-      { question: 'Explain the difference between native, hybrid, and cross-platform mobile development. What are the trade-offs?', type: 'technical', difficulty: 'medium' },
-      { question: 'How do you handle offline data synchronization in a mobile application?', type: 'technical', difficulty: 'hard' },
-      { question: 'What are the best practices for optimizing mobile app performance and battery usage?', type: 'technical', difficulty: 'medium' },
-      { question: 'Describe a challenging mobile app feature you implemented. What approach did you take?', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you handle user feedback and prioritize feature requests for a mobile app?', type: 'hr', difficulty: 'easy' },
+      { question: 'Compare native vs cross-platform mobile development and explain key trade-offs.', type: 'technical', difficulty: 'easy', expectedTopics: ['performance', 'ecosystem', 'team velocity'] },
+      { question: 'What best practices keep scrolling smooth and battery usage low in a mobile app?', type: 'technical', difficulty: 'medium', expectedTopics: ['virtualization', 'main thread', 'networking'] },
+      { question: 'How do you store sensitive user tokens securely on iOS and Android devices?', type: 'technical', difficulty: 'medium', expectedTopics: ['Keychain', 'Keystore', 'biometrics'] },
+      { question: 'Design an offline-first sync strategy with conflict resolution for flaky mobile networks.', type: 'technical', difficulty: 'hard', expectedTopics: ['queueing', 'ETags', 'CRDT/LWW'] },
+      { question: 'How do you safely roll out breaking API changes when users stay on older app versions?', type: 'technical', difficulty: 'hard', expectedTopics: ['versioning', 'feature flags', 'graceful upgrade'] },
     ],
     'UI/UX Designer': [
-      { question: 'Walk me through your design process from user research to final handoff.', type: 'technical', difficulty: 'medium' },
-      { question: 'How do you conduct usability testing? What methods do you prefer and why?', type: 'technical', difficulty: 'medium' },
-      { question: 'Explain the principles of accessible design. How do you ensure your designs are WCAG compliant?', type: 'technical', difficulty: 'medium' },
-      { question: 'Tell me about a time a stakeholder disagreed with your design decision. How did you handle it?', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you balance business requirements with user needs when they conflict?', type: 'hr', difficulty: 'easy' },
+      { question: 'Walk through your design process from user discovery to engineering handoff.', type: 'technical', difficulty: 'easy', expectedTopics: ['research', 'wireframes', 'validation'] },
+      { question: 'Explain key WCAG accessibility principles you check before approving a UI.', type: 'technical', difficulty: 'medium', expectedTopics: ['contrast', 'keyboard', 'focus', 'screen readers'] },
+      { question: 'How do you structure and govern a design system across multiple product squads?', type: 'technical', difficulty: 'medium', expectedTopics: ['tokens', 'variants', 'documentation'] },
+      { question: 'How do you design usability tests that uncover real friction without leading participants?', type: 'technical', difficulty: 'medium', expectedTopics: ['tasks', 'metrics', 'synthesis'] },
+      { question: 'Describe how you would redesign a high-drop-off multi-step onboarding flow.', type: 'technical', difficulty: 'hard', expectedTopics: ['funnels', 'progressive disclosure', 'iteration'] },
     ],
     'Product Manager': [
-      { question: 'How do you prioritize features in a product roadmap? What frameworks do you use?', type: 'technical', difficulty: 'medium' },
-      { question: 'Explain how you would measure the success of a new product feature. What KPIs would you track?', type: 'technical', difficulty: 'medium' },
-      { question: 'How do you gather and synthesize customer feedback to inform product decisions?', type: 'technical', difficulty: 'medium' },
-      { question: 'Describe a time you had to make a tough product decision with incomplete data.', type: 'behavioral', difficulty: 'medium' },
-      { question: 'How do you manage relationships between engineering, design, and business teams?', type: 'hr', difficulty: 'easy' },
+      { question: 'How do you prioritize competing feature requests in a product roadmap?', type: 'technical', difficulty: 'easy', expectedTopics: ['RICE', 'impact/effort', 'strategy'] },
+      { question: 'How do you define success metrics and guardrail KPIs for a new product launch?', type: 'technical', difficulty: 'medium', expectedTopics: ['North Star', 'activation', 'retention'] },
+      { question: 'How do you synthesize qualitative customer feedback with quantitative usage analytics?', type: 'technical', difficulty: 'medium', expectedTopics: ['interviews', 'cohorts', 'triangulation'] },
+      { question: 'How would you diagnose a sudden 15% drop in weekly active users?', type: 'technical', difficulty: 'hard', expectedTopics: ['segmentation', 'funnel', 'external factors'] },
+      { question: 'Walk through writing a PRD that gives engineering autonomy while keeping outcomes crisp.', type: 'technical', difficulty: 'hard', expectedTopics: ['problem statement', 'scope', 'success criteria'] },
     ],
   };
 
-  return questionBank[role] || questionBank['Full Stack Developer'];
+  const behavioralBank = [
+    { question: 'Tell me about a challenging bug or failure you owned. How did you diagnose it and what changed afterward?', type: 'behavioral', difficulty: 'medium', expectedTopics: ['STAR', 'root cause', 'prevention'] },
+    { question: 'Describe a disagreement with a teammate or stakeholder over a technical or product decision. How did you resolve it?', type: 'behavioral', difficulty: 'medium', expectedTopics: ['empathy', 'data', 'alignment'] },
+    { question: 'Tell me about a project where requirements changed mid-way. How did you adapt?', type: 'behavioral', difficulty: 'medium', expectedTopics: ['prioritization', 'communication', 'delivery'] },
+    { question: 'Share an example of when you mentored someone or raised the quality bar for your team.', type: 'behavioral', difficulty: difficulty === 'easy' ? 'medium' : 'hard', expectedTopics: ['coaching', 'impact', 'standards'] },
+    { question: 'Describe a time you had to make a high-stakes decision with incomplete information.', type: 'situational', difficulty: 'hard', expectedTopics: ['trade-offs', 'risk', 'iteration'] },
+  ];
+
+  const hrBank = [
+    { question: 'Where do you want to grow over the next 2–3 years, and how does this role connect to that path?', type: 'hr', difficulty: 'easy', expectedTopics: ['motivation', 'growth', 'alignment'] },
+    { question: 'How do you organize your week and communicate blockers when juggling multiple deadlines?', type: 'hr', difficulty: 'easy', expectedTopics: ['ownership', 'clarity', 'time management'] },
+    { question: 'What kind of engineering or team culture brings out your best work?', type: 'hr', difficulty: 'easy', expectedTopics: ['collaboration', 'feedback', 'values'] },
+  ];
+
+  const roleTech = [...(techBank[role] || techBank['Full Stack Developer'])];
+  if (resumeContext?.missingKeywords?.length > 0) {
+    const gap = resumeContext.missingKeywords.slice(0, 2).join(' and ');
+    roleTech.unshift({
+      question: `Your target job description emphasizes ${gap}. How have you worked with or approached learning these concepts in practice?`,
+      type: 'technical',
+      difficulty,
+      expectedTopics: resumeContext.missingKeywords.slice(0, 3),
+    });
+  }
+
+  let selected = [];
+  if (focus === 'technical') {
+    selected = [...roleTech.slice(0, Math.max(1, count - 1)), behavioralBank[0]];
+  } else if (focus === 'behavioral') {
+    const behCount = Math.max(1, Math.ceil(count * 0.7));
+    selected = [...behavioralBank.slice(0, behCount), ...hrBank.slice(0, Math.max(0, count - behCount))];
+  } else {
+    // mixed
+    const techCount = count <= 3 ? count - 1 : count - 2;
+    selected = [
+      ...roleTech.slice(0, techCount),
+      behavioralBank[0],
+      ...(count > 3 ? [hrBank[0]] : []),
+    ];
+  }
+
+  // Pad cleanly if count exceeds bank slice
+  const fallbackPool = [...roleTech, ...behavioralBank, ...hrBank];
+  for (const item of fallbackPool) {
+    if (selected.length >= count) break;
+    if (!selected.some((s) => s.question === item.question)) {
+      selected.push(item);
+    }
+  }
+
+  return selected.slice(0, count).map((q) => ({
+    ...q,
+    difficulty: isSenior && q.difficulty === 'easy' ? 'medium' : q.difficulty,
+    timeLimit: q.difficulty === 'hard' ? 240 : q.difficulty === 'medium' ? 180 : 120,
+  }));
 }

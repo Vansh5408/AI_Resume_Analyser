@@ -1,4 +1,38 @@
 const mongoose = require('mongoose');
+const { COVER_LETTER_TONES } = require('../utils/constants');
+
+const bulletImprovementSchema = new mongoose.Schema(
+  {
+    original: { type: String, default: '' },
+    improved: { type: String, default: '' },
+  },
+  { _id: false }
+);
+
+const improvedVersionSchema = new mongoose.Schema(
+  {
+    improvedSummary: { type: String, default: '' },
+    improvedBulletPoints: { type: [bulletImprovementSchema], default: [] },
+    suggestedSkillsSection: { type: [String], default: [] },
+    additionalSections: { type: [String], default: [] },
+    overallTips: { type: String, default: '' },
+    generatedAt: { type: Date },
+    aiPowered: { type: Boolean, default: false },
+    usedFallback: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
+const coverLetterSchema = new mongoose.Schema({
+  companyName: { type: String, required: true, trim: true, maxlength: 120 },
+  hiringManager: { type: String, default: '', trim: true, maxlength: 120 },
+  tone: { type: String, enum: COVER_LETTER_TONES, default: 'professional' },
+  subjectLine: { type: String, default: '', maxlength: 200 },
+  content: { type: String, required: true, maxlength: 10000 },
+  aiPowered: { type: Boolean, default: false },
+  usedFallback: { type: Boolean, default: false },
+  createdAt: { type: Date, default: Date.now },
+});
 
 const resumeAnalysisSchema = new mongoose.Schema(
   {
@@ -10,14 +44,18 @@ const resumeAnalysisSchema = new mongoose.Schema(
     fileName: {
       type: String,
       required: true,
+      trim: true,
+      maxlength: 200,
     },
     resumeText: {
       type: String,
       required: true,
+      maxlength: 100000,
     },
     jobDescription: {
       type: String,
       required: true,
+      maxlength: 20000,
     },
     atsScore: {
       type: Number,
@@ -37,6 +75,38 @@ const resumeAnalysisSchema = new mongoose.Schema(
       max: 100,
       default: 0,
     },
+    sectionScore: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: 0,
+    },
+    actionVerbScore: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: 0,
+    },
+    lengthDensityScore: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: 0,
+    },
+    wordCount: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    bulletCount: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    hasMetrics: {
+      type: Boolean,
+      default: false,
+    },
     matchedKeywords: {
       type: [String],
       default: [],
@@ -49,9 +119,18 @@ const resumeAnalysisSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    // Mixed supports both structured objects and legacy JSON strings from older records
     aiAnalysis: {
-      type: String,
-      default: '',
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    aiPowered: {
+      type: Boolean,
+      default: false,
+    },
+    usedFallback: {
+      type: Boolean,
+      default: false,
     },
     sectionAnalysis: {
       hasContact: { type: Boolean, default: false },
@@ -60,6 +139,7 @@ const resumeAnalysisSchema = new mongoose.Schema(
       hasEducation: { type: Boolean, default: false },
       hasSkills: { type: Boolean, default: false },
       hasProjects: { type: Boolean, default: false },
+      hasCertifications: { type: Boolean, default: false },
     },
     actionVerbsUsed: {
       type: [String],
@@ -69,10 +149,21 @@ const resumeAnalysisSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    improvedVersion: {
+      type: improvedVersionSchema,
+      default: null,
+    },
+    coverLetters: {
+      type: [coverLetterSchema],
+      default: [],
+    },
   },
   {
     timestamps: true,
   }
 );
+
+resumeAnalysisSchema.index({ userId: 1, createdAt: -1 });
+resumeAnalysisSchema.index({ userId: 1, atsScore: -1 });
 
 module.exports = mongoose.model('ResumeAnalysis', resumeAnalysisSchema);

@@ -1,0 +1,27 @@
+# Render Blueprint for AI CareerForge Backend API
+# Docs: https://render.com/docs/blueprint-spec
+# Deploy the frontend separately on Vercel (Root Directory: frontend, SPA rewrites via frontend/vercel.json).
+
+services:
+  - type: web
+    name: ai-careerforge-api
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: FRONTEND_URL
+        sync: false

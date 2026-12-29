@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { ROLES, EXPERIENCE_LEVELS } = require('../utils/constants');
 
 const userSchema = new mongoose.Schema(
   {
@@ -7,7 +8,7 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Name is required'],
       trim: true,
-      maxlength: 50,
+      maxlength: [50, 'Name must be at most 50 characters'],
     },
     email: {
       type: String,
@@ -15,12 +16,15 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\S+@\S+\.\S+$/, 'Please enter a valid email'],
+      maxlength: [254, 'Email is too long'],
+      match: [/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, 'Please enter a valid email'],
     },
     password: {
       type: String,
       required: [true, 'Password is required'],
+      // Schema keeps 6 so legacy accounts remain updatable; controllers enforce >= 8 for new passwords
       minlength: 6,
+      maxlength: 128,
       select: false,
     },
     role: {
@@ -31,6 +35,22 @@ const userSchema = new mongoose.Schema(
     avatar: {
       type: String,
       default: '',
+      maxlength: 500,
+    },
+    targetRole: {
+      type: String,
+      enum: ['', ...ROLES],
+      default: '',
+    },
+    experienceLevel: {
+      type: String,
+      enum: ['', ...EXPERIENCE_LEVELS],
+      default: '',
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
   },
   {
@@ -38,17 +58,15 @@ const userSchema = new mongoose.Schema(
   }
 );
 
-// Hash password before saving
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
+// Async pre-save hook (Mongoose 8 style — no `next` callback)
+userSchema.pre('save', async function hashPassword() {
+  if (!this.isModified('password')) return;
   const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
-  next();
 });
 
-// Compare password method
-userSchema.methods.comparePassword = async function (candidatePassword) {
-  return await bcrypt.compare(candidatePassword, this.password);
+userSchema.methods.comparePassword = async function comparePassword(candidatePassword) {
+  return bcrypt.compare(candidatePassword, this.password);
 };
 
 module.exports = mongoose.model('User', userSchema);

@@ -1,156 +1,376 @@
-const fs = require('fs');
-const mongoose = require('mongoose');
 const ResumeAnalysis = require('../models/ResumeAnalysis');
 const { extractTextFromPDF } = require('../utils/pdfParser');
 const { calculateATSScore } = require('../utils/atsScorer');
-const { analyzeResumeWithAI, generateImprovedResume } = require('../utils/openai');
+const {
+  analyzeResumeWithAI,
+  generateImprovedResume,
+  generateCoverLetter,
+} = require('../utils/openai');
+const {
+  COVER_LETTER_TONES,
+  isNonEmptyString,
+  isValidObjectId,
+  escapeRegex,
+  sanitizeFilename,
+  sanitizeOriginalFilename,
+  parsePagination,
+} = require('../utils/constants');
+
+function parseLegacyAiAnalysis(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return { overallAssessment: raw };
+    }
+  }
+  return null;
+}
+
+function serializeAnalysis(doc, { includeText = false } = {}) {
+  const id = doc._id.toString();
+  const payload = {
+    _id: id,
+    id,
+    fileName: doc.fileName,
+    atsScore: doc.atsScore ?? 0,
+    keywordScore: doc.keywordScore ?? 0,
+    formattingScore: doc.formattingScore ?? 0,
+    sectionScore: doc.sectionScore ?? 0,
+    actionVerbScore: doc.actionVerbScore ?? 0,
+    lengthDensityScore: doc.lengthDensityScore ?? 0,
+    sectionAnalysis: {
+      hasContact: Boolean(doc.sectionAnalysis?.hasContact),
+      hasSummary: Boolean(doc.sectionAnalysis?.hasSummary),
+      hasExperience: Boolean(doc.sectionAnalysis?.hasExperience),
+      hasEducation: Boolean(doc.sectionAnalysis?.hasEducation),
+      hasSkills: Boolean(doc.sectionAnalysis?.hasSkills),
+      hasProjects: Boolean(doc.sectionAnalysis?.hasProjects),
+      hasCertifications: Boolean(doc.sectionAnalysis?.hasCertifications),
+    },
+    matchedKeywords: doc.matchedKeywords || [],
+    missingKeywords: doc.missingKeywords || [],
+    actionVerbsUsed: doc.actionVerbsUsed || [],
+    actionVerbsMissing: doc.actionVerbsMissing || [],
+    wordCount: doc.wordCount ?? 0,
+    bulletCount: doc.bulletCount ?? 0,
+    hasMetrics: Boolean(doc.hasMetrics),
+    suggestions: doc.suggestions || [],
+    aiAnalysis: parseLegacyAiAnalysis(doc.aiAnalysis),
+    improvedVersion: doc.improvedVersion?.generatedAt ? doc.improvedVersion : null,
+    coverLetters: (doc.coverLetters || []).map((cl) => ({
+      _id: cl._id ? cl._id.toString() : undefined,
+      id: cl._id ? cl._id.toString() : undefined,
+      companyName: cl.companyName,
+      hiringManager: cl.hiringManager || '',
+      tone: cl.tone,
+      subjectLine: cl.subjectLine || '',
+      content: cl.content,
+      aiPowered: Boolean(cl.aiPowered),
+      usedFallback: Boolean(cl.usedFallback),
+      createdAt: cl.createdAt,
+    })),
+    aiPowered: Boolean(doc.aiPowered),
+    usedFallback: Boolean(doc.usedFallback),
+    createdAt: doc.createdAt,
+  };
+
+  if (includeText) {
+    payload.resumeText = doc.resumeText || '';
+    payload.jobDescription = doc.jobDescription || '';
+  }
+
+  return payload;
+}
+
+function buildFallbackImprovedResume(analysis) {
+  const missingKw = analysis.missingKeywords || [];
+  const matchedKw = analysis.matchedKeywords || [];
+  const section = analysis.sectionAnalysis || {};
+
+  const summaryParts = [];
+  if (matchedKw.length > 0) {
+    summaryParts.push(
+      `Results-oriented professional with hands-on experience in ${matchedKw.slice(0, 5).join(', ')}.`
+    );
+  } else {
+    summaryParts.push('Results-oriented professional focused on delivering reliable, high-impact work.');
+  }
+  if (missingKw.length > 0) {
+    summaryParts.push(
+      `Targeting roles utilizing ${missingKw.slice(0, 4).join(', ')} to solve complex business problems.`
+    );
+  }
+  summaryParts.push(
+    'Track record of shipping measurable outcomes through clear communication and structured execution.'
+  );
+
+  // Pull actual bullet-like lines from the resume to suggest targeted rewrites
+  const lines = String(analysis.resumeText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^[-•*►▪◦●–—]\s+/.test(l) || (l.length >= 40 && l.length <= 180));
+  const verbs = analysis.actionVerbsMissing || ['Delivered', 'Engineered', 'Optimized', 'Streamlined'];
+
+  const improvedBulletPoints = lines.slice(0, 4).map((line, idx) => {
+    const clean = line.replace(/^[-•*►▪◦●–—]\s+/, '');
+    const verb = verbs[idx % verbs.length];
+    const capVerb = verb.charAt(0).toUpperCase() + verb.slice(1);
+    const kwHint = missingKw[idx] ? ` leveraging ${missingKw[idx]}` : '';
+    return {
+      original: clean,
+      improved: `${capVerb} ${clean.charAt(0).toLowerCase() + clean.slice(1)}${kwHint}, achieving [X%] measurable improvement.`,
+    };
+  });
+
+  if (improvedBulletPoints.length === 0) {
+    improvedBulletPoints.push(
+      ...(analysis.suggestions || []).slice(0, 3).map((s) => ({
+        original: 'Add quantified experience bullets',
+        improved: s,
+      }))
+    );
+  }
+
+  const additionalSections = [];
+  if (!section.hasSummary) additionalSections.push('Professional Summary');
+  if (!section.hasSkills) additionalSections.push('Technical Skills');
+  if (!section.hasProjects) additionalSections.push('Projects');
+  if (!section.hasCertifications) additionalSections.push('Certifications');
+
+  return {
+    improvedSummary: summaryParts.join(' '),
+    improvedBulletPoints,
+    suggestedSkillsSection: [...new Set([...matchedKw.slice(0, 6), ...missingKw.slice(0, 6)])],
+    additionalSections,
+    overallTips: missingKw.length
+      ? `Incorporate missing terms naturally where truthful: ${missingKw.slice(0, 6).join(', ')}. Replace passive phrasing with strong action verbs and quantify results.`
+      : 'Tighten bullet phrasing with strong action verbs and add concrete metrics (%, revenue, latency, or user scale).',
+  };
+}
+
+function buildFallbackCoverLetter({ analysis, companyName, hiringManager, tone, candidateName }) {
+  const matched = (analysis.matchedKeywords || []).slice(0, 5);
+  const greeting = hiringManager ? `Dear ${hiringManager},` : `Dear ${companyName} Hiring Team,`;
+  const skillPhrase = matched.length > 0 ? matched.join(', ') : 'the core requirements of this role';
+  const signOffName = candidateName || 'Candidate';
+
+  let body;
+  if (tone === 'concise') {
+    body = `${greeting}\n\nI am writing to express my interest in joining ${companyName}. My background aligns closely with your needs, particularly across ${skillPhrase}.\n\nIn my recent work, I focused on delivering maintainable, high-quality solutions and collaborating closely across teams to ship measurable outcomes. I would welcome the chance to bring that discipline to ${companyName}.\n\nThank you for your consideration. I look forward to speaking with you.\n\nSincerely,\n${signOffName}`;
+  } else if (tone === 'enthusiastic') {
+    body = `${greeting}\n\nI am excited to apply for this opportunity at ${companyName}! After reviewing the role requirements, I was energized by how strongly my experience in ${skillPhrase} connects with what your team is building.\n\nThroughout my career, I have enjoyed turning challenging requirements into practical, high-impact results. I am eager to keep growing, contribute quickly, and collaborate with the talented people at ${companyName} to deliver meaningful value for your users.\n\nI would love the opportunity to discuss how my background and energy can support your upcoming goals. Thank you for your time and consideration!\n\nWarm regards,\n${signOffName}`;
+  } else {
+    body = `${greeting}\n\nI am writing to apply for the position advertised by ${companyName}. My background directly supports the priorities outlined in your job description, particularly in ${skillPhrase}.\n\nAcross my previous roles and projects, I have consistently prioritized clear execution, reliable technical quality, and collaborative problem-solving. Reviewing your role requirements highlighted clear alignment between the capabilities I bring and the outcomes your team seeks to achieve.\n\nI would appreciate the opportunity to discuss how my experience can contribute to ${companyName}. Thank you for your time and consideration.\n\nSincerely,\n${signOffName}`;
+  }
+
+  return {
+    subjectLine: `Application for Open Role at ${companyName} — ${signOffName}`,
+    content: body,
+  };
+}
 
 /**
  * @route   POST /api/resume/analyze
- * @desc    Upload resume PDF + JD, run full analysis
+ * @desc    Upload PDF resume (in-memory buffer) + JD, run ATS + optional AI analysis
  */
-exports.analyzeResume = async (req, res) => {
+exports.analyzeResume = async (req, res, next) => {
   try {
-    const { jobDescription } = req.body;
+    const jobDescription = req.body?.jobDescription;
 
-    if (!req.file) {
-      return res.status(400).json({ success: false, message: 'Please upload a PDF resume' });
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please upload a PDF resume',
+        code: 'MISSING_FILE',
+      });
     }
 
-    if (!jobDescription || jobDescription.trim().length < 20) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid job description (at least 20 characters)' });
+    if (!isNonEmptyString(jobDescription) || jobDescription.trim().length < 20) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid job description (at least 20 characters)',
+        code: 'VALIDATION_ERROR',
+      });
     }
 
-    // 1. Extract text from PDF
-    const pdfBuffer = fs.readFileSync(req.file.path);
-    const resumeText = await extractTextFromPDF(pdfBuffer);
+    const trimmedJD = jobDescription.trim();
+    if (trimmedJD.length > 15000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Job description must be at most 15,000 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
 
+    const resumeText = await extractTextFromPDF(req.file.buffer);
     if (!resumeText || resumeText.trim().length < 50) {
-      return res.status(400).json({ success: false, message: 'Could not extract enough text from the PDF. Please check the file.' });
+      return res.status(400).json({
+        success: false,
+        message:
+          'Could not extract enough text from this PDF. Scanned or image-only PDFs are not currently supported.',
+        code: 'INSUFFICIENT_PDF_TEXT',
+      });
     }
 
-    // 2. Calculate ATS score (algorithmic)
-    const atsResult = calculateATSScore(resumeText, jobDescription);
+    const cappedResumeText = resumeText.slice(0, 95000);
+    const atsResult = calculateATSScore(cappedResumeText, trimmedJD);
 
-    // 3. AI-powered analysis
     let aiAnalysis = null;
+    let aiPowered = false;
+    let usedFallback = false;
+
     try {
-      aiAnalysis = await analyzeResumeWithAI(resumeText, jobDescription);
+      aiAnalysis = await analyzeResumeWithAI(cappedResumeText, trimmedJD);
+      aiPowered = true;
     } catch (aiError) {
-      console.error('AI analysis failed (will use algorithmic only):', aiError.message);
+      usedFallback = true;
+      console.warn('AI resume analysis unavailable (using algorithmic scoring):', aiError.message);
     }
 
-    // 4. Merge AI suggestions with algorithmic suggestions
     const suggestions = [];
-    if (aiAnalysis?.suggestions) {
+    if (aiAnalysis?.suggestions?.length) {
       suggestions.push(...aiAnalysis.suggestions);
     }
-    if (atsResult.missingKeywords.length > 0) {
-      suggestions.push(`Add these missing keywords: ${atsResult.missingKeywords.slice(0, 8).join(', ')}`);
-    }
-    if (!atsResult.sectionAnalysis.hasSummary) {
-      suggestions.push('Add a professional summary/objective section at the top of your resume');
-    }
-    if (!atsResult.sectionAnalysis.hasProjects) {
-      suggestions.push('Add a Projects section to showcase hands-on experience');
-    }
-    if (atsResult.actionVerbsMissing.length > 0) {
-      suggestions.push(`Use stronger action verbs like: ${atsResult.actionVerbsMissing.slice(0, 5).join(', ')}`);
-    }
+    suggestions.push(...atsResult.suggestions);
 
-    // 5. Save analysis to DB
     const analysis = await ResumeAnalysis.create({
       userId: req.user._id,
-      fileName: req.file.originalname,
-      resumeText,
-      jobDescription,
+      fileName: sanitizeOriginalFilename(req.file.originalname),
+      resumeText: cappedResumeText,
+      jobDescription: trimmedJD,
       atsScore: atsResult.atsScore,
       keywordScore: atsResult.keywordScore,
       formattingScore: atsResult.formattingScore,
+      sectionScore: atsResult.sectionScore,
+      actionVerbScore: atsResult.actionVerbScore,
+      lengthDensityScore: atsResult.lengthDensityScore,
+      wordCount: atsResult.wordCount,
+      bulletCount: atsResult.bulletCount,
+      hasMetrics: atsResult.hasMetrics,
       matchedKeywords: atsResult.matchedKeywords,
       missingKeywords: atsResult.missingKeywords,
-      suggestions: [...new Set(suggestions)],
-      aiAnalysis: aiAnalysis ? JSON.stringify(aiAnalysis) : '',
+      suggestions: [...new Set(suggestions)].slice(0, 20),
+      aiAnalysis,
+      aiPowered,
+      usedFallback,
       sectionAnalysis: atsResult.sectionAnalysis,
       actionVerbsUsed: atsResult.actionVerbsUsed,
       actionVerbsMissing: atsResult.actionVerbsMissing,
     });
 
-    // 6. Clean up uploaded file
-    try {
-      fs.unlinkSync(req.file.path);
-    } catch {}
-
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
-      data: {
-        id: analysis._id,
-        fileName: analysis.fileName,
-        atsScore: analysis.atsScore,
-        keywordScore: analysis.keywordScore,
-        formattingScore: analysis.formattingScore,
-        matchedKeywords: analysis.matchedKeywords,
-        missingKeywords: analysis.missingKeywords,
-        suggestions: analysis.suggestions,
-        sectionAnalysis: analysis.sectionAnalysis,
-        actionVerbsUsed: analysis.actionVerbsUsed,
-        actionVerbsMissing: analysis.actionVerbsMissing,
-        aiAnalysis: aiAnalysis || null,
-        createdAt: analysis.createdAt,
-      },
+      data: serializeAnalysis(analysis),
     });
   } catch (error) {
-    console.error('Resume analysis error:', error);
-    res.status(500).json({ success: false, message: 'Analysis failed', error: error.message });
+    return next(error);
   }
 };
 
 /**
  * @route   GET /api/resume/history
- * @desc    Get user's resume analysis history
+ * @desc    Paginated, searchable, score-filterable resume analysis history
  */
-exports.getHistory = async (req, res) => {
+exports.getHistory = async (req, res, next) => {
   try {
-    const analyses = await ResumeAnalysis.find({ userId: req.user._id })
-      .select('fileName atsScore keywordScore formattingScore createdAt')
-      .sort({ createdAt: -1 })
-      .limit(20);
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const filter = { userId: req.user._id };
 
-    res.json({ success: true, data: analyses });
+    if (typeof req.query.q === 'string' && req.query.q.trim().length > 0) {
+      const safeQuery = escapeRegex(req.query.q.trim().slice(0, 100));
+      filter.fileName = { $regex: safeQuery, $options: 'i' };
+    }
+
+    const minScore = Number(req.query.minScore);
+    const maxScore = Number(req.query.maxScore);
+    if (Number.isFinite(minScore) && req.query.minScore !== '' && req.query.minScore !== undefined) {
+      filter.atsScore = { ...(filter.atsScore || {}), $gte: Math.max(0, Math.min(100, minScore)) };
+    }
+    if (Number.isFinite(maxScore) && req.query.maxScore !== '' && req.query.maxScore !== undefined) {
+      filter.atsScore = { ...(filter.atsScore || {}), $lte: Math.max(0, Math.min(100, maxScore)) };
+    }
+
+    const [rows, total] = await Promise.all([
+      ResumeAnalysis.find(filter)
+        .select(
+          'fileName atsScore keywordScore formattingScore matchedKeywords missingKeywords improvedVersion.generatedAt coverLetters aiPowered createdAt'
+        )
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      ResumeAnalysis.countDocuments(filter),
+    ]);
+
+    const data = rows.map((row) => {
+      const id = row._id.toString();
+      return {
+        _id: id,
+        id,
+        fileName: row.fileName,
+        atsScore: row.atsScore ?? 0,
+        keywordScore: row.keywordScore ?? 0,
+        formattingScore: row.formattingScore ?? 0,
+        matchedKeywordsCount: Array.isArray(row.matchedKeywords) ? row.matchedKeywords.length : 0,
+        missingKeywordsCount: Array.isArray(row.missingKeywords) ? row.missingKeywords.length : 0,
+        hasImprovedVersion: Boolean(row.improvedVersion?.generatedAt),
+        coverLetterCount: Array.isArray(row.coverLetters) ? row.coverLetters.length : 0,
+        aiPowered: Boolean(row.aiPowered),
+        createdAt: row.createdAt,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit) || 1,
+      },
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
+    return next(error);
   }
 };
 
 /**
  * @route   GET /api/resume/:id
- * @desc    Get specific resume analysis
+ * @desc    Get specific resume analysis with full text & saved enhancements
  */
-exports.getAnalysis = async (req, res) => {
+exports.getAnalysis = async (req, res, next) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ success: false, message: 'Invalid analysis ID' });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid analysis ID',
+        code: 'INVALID_ID',
+      });
     }
 
     const analysis = await ResumeAnalysis.findOne({
       _id: req.params.id,
       userId: req.user._id,
-    });
+    }).lean();
 
     if (!analysis) {
-      return res.status(404).json({ success: false, message: 'Analysis not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
     }
 
-    const data = analysis.toObject();
-    if (data.aiAnalysis) {
-      try {
-        data.aiAnalysis = JSON.parse(data.aiAnalysis);
-      } catch {}
-    }
-
-    res.json({ success: true, data });
+    return res.json({
+      success: true,
+      data: serializeAnalysis(analysis, { includeText: true }),
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
+    return next(error);
   }
 };
 
@@ -158,10 +378,14 @@ exports.getAnalysis = async (req, res) => {
  * @route   DELETE /api/resume/:id
  * @desc    Delete a resume analysis
  */
-exports.deleteAnalysis = async (req, res) => {
+exports.deleteAnalysis = async (req, res, next) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ success: false, message: 'Invalid analysis ID' });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid analysis ID',
+        code: 'INVALID_ID',
+      });
     }
 
     const analysis = await ResumeAnalysis.findOneAndDelete({
@@ -170,25 +394,36 @@ exports.deleteAnalysis = async (req, res) => {
     });
 
     if (!analysis) {
-      return res.status(404).json({ success: false, message: 'Analysis not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
     }
 
-    res.json({ success: true, message: 'Analysis deleted successfully' });
+    return res.json({
+      success: true,
+      message: 'Analysis deleted successfully',
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error.message });
+    return next(error);
   }
 };
 
 /**
  * @route   POST /api/resume/improve
- * @desc    Generate AI-improved resume content
+ * @desc    Generate (or return cached) AI-improved resume content and persist it
  */
-exports.improveResume = async (req, res) => {
+exports.improveResume = async (req, res, next) => {
   try {
-    const { analysisId } = req.body;
+    const { analysisId, regenerate = false } = req.body || {};
 
-    if (!analysisId || !mongoose.Types.ObjectId.isValid(analysisId)) {
-      return res.status(400).json({ success: false, message: 'Valid analysis ID is required' });
+    if (!isValidObjectId(analysisId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid analysis ID is required',
+        code: 'INVALID_ID',
+      });
     }
 
     const analysis = await ResumeAnalysis.findOne({
@@ -197,51 +432,365 @@ exports.improveResume = async (req, res) => {
     });
 
     if (!analysis) {
-      return res.status(404).json({ success: false, message: 'Analysis not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
+    }
+
+    if (regenerate !== true && analysis.improvedVersion?.generatedAt) {
+      const iv = analysis.improvedVersion.toObject
+        ? analysis.improvedVersion.toObject()
+        : analysis.improvedVersion;
+      return res.json({
+        success: true,
+        data: {
+          improvedSummary: iv.improvedSummary || '',
+          improvedBulletPoints: iv.improvedBulletPoints || [],
+          suggestedSkillsSection: iv.suggestedSkillsSection || [],
+          additionalSections: iv.additionalSections || [],
+          overallTips: iv.overallTips || '',
+          generatedAt: iv.generatedAt,
+          aiPowered: Boolean(iv.aiPowered),
+          usedFallback: Boolean(iv.usedFallback),
+          cached: true,
+        },
+      });
     }
 
     let improved;
+    let aiPowered = false;
+    let usedFallback = false;
+
     try {
       improved = await generateImprovedResume(analysis.resumeText, analysis.jobDescription);
+      aiPowered = true;
     } catch (aiError) {
-      console.error('AI improve failed, using fallback:', aiError.message);
-      // Build fallback from existing analysis data
-      const missingKw = analysis.missingKeywords || [];
-      const matchedKw = analysis.matchedKeywords || [];
-      const suggestions = analysis.suggestions || [];
-      const section = analysis.sectionAnalysis || {};
-
-      const summaryParts = [];
-      if (matchedKw.length > 0) {
-        summaryParts.push(`Skilled professional with expertise in ${matchedKw.slice(0, 5).join(', ')}.`);
-      }
-      if (missingKw.length > 0) {
-        summaryParts.push(`Seeking to leverage experience in ${missingKw.slice(0, 4).join(', ')} to deliver impactful results.`);
-      }
-      summaryParts.push('Proven ability to drive projects from conception to completion with a focus on quality and efficiency.');
-
-      const bulletPoints = suggestions.slice(0, 5).map((s) => ({
-        original: 'Current resume content',
-        improved: s,
-      }));
-
-      const additionalSections = [];
-      if (!section.hasSummary) additionalSections.push('Professional Summary');
-      if (!section.hasProjects) additionalSections.push('Projects');
-      if (!section.hasCertifications) additionalSections.push('Certifications');
-
-      improved = {
-        improvedSummary: summaryParts.join(' '),
-        improvedBulletPoints: bulletPoints,
-        suggestedSkillsSection: [...matchedKw.slice(0, 5), ...missingKw.slice(0, 5)],
-        additionalSections,
-        overallTips: `Focus on incorporating these missing keywords: ${missingKw.slice(0, 6).join(', ')}. Use strong action verbs and quantify your achievements where possible.`,
-      };
+      usedFallback = true;
+      console.warn('AI improve unavailable (using rule-based fallback):', aiError.message);
+      improved = buildFallbackImprovedResume(analysis);
     }
 
-    res.json({ success: true, data: improved });
+    const savedVersion = {
+      improvedSummary: improved.improvedSummary || '',
+      improvedBulletPoints: improved.improvedBulletPoints || [],
+      suggestedSkillsSection: improved.suggestedSkillsSection || [],
+      additionalSections: improved.additionalSections || [],
+      overallTips: improved.overallTips || '',
+      generatedAt: new Date(),
+      aiPowered,
+      usedFallback,
+    };
+
+    analysis.improvedVersion = savedVersion;
+    await analysis.save();
+
+    return res.json({
+      success: true,
+      data: {
+        ...savedVersion,
+        cached: false,
+      },
+    });
   } catch (error) {
-    console.error('Improve resume error:', error);
-    res.status(500).json({ success: false, message: 'Failed to generate improved resume', error: error.message });
+    return next(error);
+  }
+};
+
+/**
+ * @route   POST /api/resume/:id/rescore
+ * @desc    Re-score edited resume text against stored job description and show delta
+ */
+exports.rescoreResume = async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid analysis ID',
+        code: 'INVALID_ID',
+      });
+    }
+
+    const resumeText = req.body?.resumeText;
+    if (!isNonEmptyString(resumeText) || resumeText.trim().length < 50) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide at least 50 characters of resume text to re-score',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+    if (resumeText.length > 50000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Resume text must be at most 50,000 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const analysis = await ResumeAnalysis.findOne({
+      _id: req.params.id,
+      userId: req.user._id,
+    })
+      .select('atsScore jobDescription matchedKeywords')
+      .lean();
+
+    if (!analysis) {
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
+    }
+
+    const rescored = calculateATSScore(resumeText.trim(), analysis.jobDescription);
+    const originalMatchedSet = new Set((analysis.matchedKeywords || []).map((k) => k.toLowerCase()));
+    const newlyMatchedKeywords = rescored.matchedKeywords.filter(
+      (k) => !originalMatchedSet.has(k.toLowerCase())
+    );
+
+    const originalScore = analysis.atsScore ?? 0;
+    const newScore = rescored.atsScore;
+
+    return res.json({
+      success: true,
+      data: {
+        originalScore,
+        newScore,
+        delta: newScore - originalScore,
+        breakdown: {
+          keywordScore: rescored.keywordScore,
+          formattingScore: rescored.formattingScore,
+          sectionScore: rescored.sectionScore,
+          actionVerbScore: rescored.actionVerbScore,
+          lengthDensityScore: rescored.lengthDensityScore,
+        },
+        matchedKeywords: rescored.matchedKeywords,
+        missingKeywords: rescored.missingKeywords,
+        newlyMatchedKeywords,
+        suggestions: rescored.suggestions,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @route   POST /api/resume/:id/cover-letter
+ * @desc    Generate and persist a tailored cover letter (capped at last 10)
+ */
+exports.generateCoverLetterHandler = async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid analysis ID',
+        code: 'INVALID_ID',
+      });
+    }
+
+    const { companyName, hiringManager = '', tone = 'professional' } = req.body || {};
+
+    if (!isNonEmptyString(companyName) || companyName.trim().length > 120) {
+      return res.status(400).json({
+        success: false,
+        message: 'Company name is required (max 120 characters)',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (typeof hiringManager !== 'string' || hiringManager.trim().length > 120) {
+      return res.status(400).json({
+        success: false,
+        message: 'Hiring manager name must be at most 120 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (typeof tone !== 'string' || !COVER_LETTER_TONES.includes(tone)) {
+      return res.status(400).json({
+        success: false,
+        message: `Tone must be one of: ${COVER_LETTER_TONES.join(', ')}`,
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const analysis = await ResumeAnalysis.findOne({
+      _id: req.params.id,
+      userId: req.user._id,
+    });
+
+    if (!analysis) {
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
+    }
+
+    const cleanCompany = companyName.trim();
+    const cleanManager = hiringManager.trim();
+    let letter;
+    let aiPowered = false;
+    let usedFallback = false;
+
+    try {
+      letter = await generateCoverLetter({
+        resumeText: analysis.resumeText,
+        jobDescription: analysis.jobDescription,
+        companyName: cleanCompany,
+        hiringManager: cleanManager,
+        tone,
+        candidateName: req.user.name,
+      });
+      if (!letter.content) {
+        throw new Error('Empty cover letter generated');
+      }
+      aiPowered = true;
+    } catch (aiError) {
+      usedFallback = true;
+      console.warn('AI cover letter unavailable (using template fallback):', aiError.message);
+      letter = buildFallbackCoverLetter({
+        analysis,
+        companyName: cleanCompany,
+        hiringManager: cleanManager,
+        tone,
+        candidateName: req.user.name,
+      });
+    }
+
+    analysis.coverLetters.push({
+      companyName: cleanCompany,
+      hiringManager: cleanManager,
+      tone,
+      subjectLine: letter.subjectLine,
+      content: letter.content,
+      aiPowered,
+      usedFallback,
+      createdAt: new Date(),
+    });
+
+    // Cap stored cover letters to the most recent 10 per analysis
+    if (analysis.coverLetters.length > 10) {
+      analysis.coverLetters = analysis.coverLetters.slice(-10);
+    }
+
+    await analysis.save();
+    const saved = analysis.coverLetters[analysis.coverLetters.length - 1];
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        _id: saved._id.toString(),
+        id: saved._id.toString(),
+        companyName: saved.companyName,
+        hiringManager: saved.hiringManager,
+        tone: saved.tone,
+        subjectLine: saved.subjectLine,
+        content: saved.content,
+        aiPowered: saved.aiPowered,
+        usedFallback: saved.usedFallback,
+        createdAt: saved.createdAt,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @route   GET /api/resume/:id/export?format=md|json
+ * @desc    Download analysis report as Markdown or JSON
+ */
+exports.exportAnalysis = async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid analysis ID',
+        code: 'INVALID_ID',
+      });
+    }
+
+    const format = req.query.format === 'json' ? 'json' : 'md';
+    const analysis = await ResumeAnalysis.findOne({
+      _id: req.params.id,
+      userId: req.user._id,
+    }).lean();
+
+    if (!analysis) {
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
+    }
+
+    const data = serializeAnalysis(analysis, { includeText: false });
+    const baseName = sanitizeFilename(data.fileName, 'resume-analysis');
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}-ats-report.json"`);
+      return res.send(JSON.stringify(data, null, 2));
+    }
+
+    const sectionsList = Object.entries(data.sectionAnalysis)
+      .map(([key, ok]) => `- ${ok ? '[x]' : '[ ]'} ${key.replace(/^has/, '')}`)
+      .join('\n');
+
+    const markdownLines = [
+      `# ATS Resume Analysis Report`,
+      ``,
+      `- **File:** ${data.fileName}`,
+      `- **Date:** ${new Date(data.createdAt).toISOString()}`,
+      `- **Mode:** ${data.aiPowered ? 'Live AI + Algorithmic' : 'Algorithmic Scoring (Fallback)'}`,
+      ``,
+      `## Scores`,
+      `- **Overall ATS Score:** ${data.atsScore}%`,
+      `- **Keyword Match (40%):** ${data.keywordScore}%`,
+      `- **Section Structure (20%):** ${data.sectionScore}%`,
+      `- **Action Verbs (15%):** ${data.actionVerbScore}%`,
+      `- **Formatting (15%):** ${data.formattingScore}%`,
+      `- **Length & Density (10%):** ${data.lengthDensityScore}%`,
+      `- **Stats:** ${data.wordCount} words | ${data.bulletCount} bullets | Metrics detected: ${data.hasMetrics ? 'Yes' : 'No'}`,
+      ``,
+      `## Section Checklist`,
+      sectionsList,
+      ``,
+      `## Matched Keywords (${data.matchedKeywords.length})`,
+      data.matchedKeywords.length ? data.matchedKeywords.join(', ') : '_None_',
+      ``,
+      `## Missing Keywords (${data.missingKeywords.length})`,
+      data.missingKeywords.length ? data.missingKeywords.join(', ') : '_None_',
+      ``,
+      `## Actionable Suggestions`,
+      ...(data.suggestions.length ? data.suggestions.map((s) => `- ${s}`) : ['_None_']),
+    ];
+
+    if (data.aiAnalysis?.overallAssessment) {
+      markdownLines.push(
+        ``,
+        `## AI Overall Assessment`,
+        data.aiAnalysis.overallAssessment
+      );
+    }
+
+    if (data.improvedVersion?.improvedSummary) {
+      markdownLines.push(
+        ``,
+        `## Improved Professional Summary`,
+        data.improvedVersion.improvedSummary
+      );
+    }
+
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${baseName}-ats-report.md"`);
+    return res.send(markdownLines.join('\n') + '\n');
+  } catch (error) {
+    return next(error);
   }
 };
