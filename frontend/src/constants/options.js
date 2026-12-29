@@ -49,29 +49,67 @@ export function clampScore(value, max = 100) {
   return Math.min(max, Math.max(0, num));
 }
 
-// Accessible WCAG AA text classes for scores (darker hues on light backgrounds)
+// Accessible WCAG AA text classes for both Porcelain Light and Obsidian Dark
 export function getScoreTextClass(score, scale = 100) {
   const pct = scale === 10 ? clampScore(score, 10) * 10 : clampScore(score, 100);
-  if (pct >= 75) return 'text-emerald-700';
-  if (pct >= 55) return 'text-amber-700';
-  if (pct >= 35) return 'text-orange-700';
-  return 'text-red-700';
+  if (pct >= 75) return 'text-emerald-700 dark:text-emerald-400';
+  if (pct >= 55) return 'text-amber-700 dark:text-amber-400';
+  if (pct >= 35) return 'text-orange-700 dark:text-orange-400';
+  return 'text-rose-700 dark:text-rose-400';
 }
 
 export function getScoreBarClass(score, scale = 100) {
   const pct = scale === 10 ? clampScore(score, 10) * 10 : clampScore(score, 100);
-  if (pct >= 75) return 'bg-emerald-500';
-  if (pct >= 55) return 'bg-amber-500';
-  if (pct >= 35) return 'bg-orange-500';
-  return 'bg-red-500';
+  if (pct >= 75) return 'bg-gradient-to-r from-emerald-500 to-teal-400';
+  if (pct >= 55) return 'bg-gradient-to-r from-amber-500 to-yellow-400';
+  if (pct >= 35) return 'bg-gradient-to-r from-orange-500 to-amber-400';
+  return 'bg-gradient-to-r from-rose-600 to-rose-400';
 }
 
-export function getScoreColors(score) {
+export function getScoreColors(score, isDark = false) {
   const safe = clampScore(score, 100);
-  if (safe >= 80) return { stroke: '#16a34a', text: '#15803d', bg: '#f0fdf4' };
-  if (safe >= 60) return { stroke: '#ca8a04', text: '#a16207', bg: '#fefce8' };
-  if (safe >= 40) return { stroke: '#ea580c', text: '#c2410c', bg: '#fff7ed' };
-  return { stroke: '#dc2626', text: '#b91c1c', bg: '#fef2f2' };
+  if (safe >= 80) {
+    return {
+      stroke: isDark ? '#2dd4bf' : '#0d9488',
+      strokeEnd: isDark ? '#34d399' : '#10b981',
+      text: isDark ? '#5eead4' : '#0f766e',
+      bg: isDark ? 'rgba(45, 212, 191, 0.12)' : '#f0fdfa',
+      glow: 'rgba(45, 212, 191, 0.38)',
+      badge:
+        'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/25',
+    };
+  }
+  if (safe >= 60) {
+    return {
+      stroke: isDark ? '#818cf8' : '#4f46e5',
+      strokeEnd: isDark ? '#2dd4bf' : '#0d9488',
+      text: isDark ? '#a5b4fc' : '#4338ca',
+      bg: isDark ? 'rgba(129, 140, 248, 0.12)' : '#eef2ff',
+      glow: 'rgba(129, 140, 248, 0.38)',
+      badge:
+        'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/25',
+    };
+  }
+  if (safe >= 40) {
+    return {
+      stroke: isDark ? '#fbbf24' : '#d97706',
+      strokeEnd: isDark ? '#fb923c' : '#ea580c',
+      text: isDark ? '#fcd34d' : '#b45309',
+      bg: isDark ? 'rgba(251, 191, 36, 0.12)' : '#fffbeb',
+      glow: 'rgba(251, 191, 36, 0.34)',
+      badge:
+        'bg-amber-50 text-amber-800 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-400/25',
+    };
+  }
+  return {
+    stroke: isDark ? '#fb7185' : '#e11d48',
+    strokeEnd: isDark ? '#f97316' : '#dc2626',
+    text: isDark ? '#fda4af' : '#be123c',
+    bg: isDark ? 'rgba(251, 113, 133, 0.12)' : '#fff1f2',
+    glow: 'rgba(251, 113, 133, 0.34)',
+    badge:
+      'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/25',
+  };
 }
 
 export function formatDate(value, options = {}) {
@@ -114,15 +152,48 @@ export function getResourceId(item) {
 }
 
 export function getPasswordStrength(password) {
-  if (!password) return { score: 0, label: '', color: 'bg-slate-200', textClass: 'text-slate-500' };
+  if (!password) {
+    return {
+      score: 0,
+      label: '',
+      color: 'bg-subtle',
+      textClass: 'text-ink-muted',
+    };
+  }
   let score = 0;
   if (password.length >= 8) score += 1;
   if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score += 1;
   if (/\d/.test(password)) score += 1;
   if (/[^A-Za-z0-9]/.test(password) || password.length >= 12) score += 1;
 
-  if (score <= 1) return { score: 1, label: 'Weak', color: 'bg-red-500', textClass: 'text-red-700' };
-  if (score === 2) return { score: 2, label: 'Fair', color: 'bg-amber-500', textClass: 'text-amber-700' };
-  if (score === 3) return { score: 3, label: 'Good', color: 'bg-blue-500', textClass: 'text-blue-700' };
-  return { score: 4, label: 'Strong', color: 'bg-emerald-500', textClass: 'text-emerald-700' };
+  if (score <= 1) {
+    return {
+      score: 1,
+      label: 'Weak',
+      color: 'bg-rose-500',
+      textClass: 'text-rose-700 dark:text-rose-400',
+    };
+  }
+  if (score === 2) {
+    return {
+      score: 2,
+      label: 'Fair',
+      color: 'bg-amber-500',
+      textClass: 'text-amber-700 dark:text-amber-400',
+    };
+  }
+  if (score === 3) {
+    return {
+      score: 3,
+      label: 'Good',
+      color: 'bg-indigo-500 dark:bg-indigo-400',
+      textClass: 'text-indigo-700 dark:text-indigo-300',
+    };
+  }
+  return {
+    score: 4,
+    label: 'Strong',
+    color: 'bg-emerald-500 dark:bg-teal-400',
+    textClass: 'text-emerald-700 dark:text-teal-300',
+  };
 }

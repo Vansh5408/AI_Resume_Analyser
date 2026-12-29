@@ -1,5 +1,5 @@
 import { Component } from 'react';
-import { HiOutlineExclamationCircle, HiOutlineRefresh } from 'react-icons/hi';
+import { AlertTriangle, Home, RefreshCw } from 'lucide-react';
 
 export default class ErrorBoundary extends Component {
   constructor(props) {
@@ -27,23 +27,33 @@ export default class ErrorBoundary extends Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="card max-w-md w-full text-center py-10">
-            <HiOutlineExclamationCircle className="w-14 h-14 text-red-500 mx-auto mb-4" />
-            <h1 className="text-2xl font-bold text-slate-900 mb-2">Something went wrong</h1>
-            <p className="text-sm text-slate-600 mb-6">
-              An unexpected display error occurred. Reloading the page usually fixes it.
+        <div className="min-h-screen aurora-bg bg-canvas bg-grid-pattern flex items-center justify-center p-6">
+          <div className="relative z-10 surface-card max-w-md w-full text-center p-8 sm:p-10">
+            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-500/25 bg-rose-500/15 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-ink mb-2">
+              Something went wrong
+            </h1>
+            <p className="text-sm text-ink-muted leading-relaxed mb-7">
+              An unexpected display error interrupted this view. Reloading the page usually restores
+              everything cleanly.
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <button
                 type="button"
                 onClick={this.handleReload}
-                className="btn-primary inline-flex items-center justify-center gap-2"
+                className="btn-primary text-sm"
               >
-                <HiOutlineRefresh className="w-4 h-4" />
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 Reload Page
               </button>
-              <button type="button" onClick={this.handleHome} className="btn-secondary">
+              <button
+                type="button"
+                onClick={this.handleHome}
+                className="btn-secondary text-sm"
+              >
+                <Home className="h-4 w-4" aria-hidden="true" />
                 Go Home
               </button>
             </div>

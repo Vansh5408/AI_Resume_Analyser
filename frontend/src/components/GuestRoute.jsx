@@ -7,7 +7,7 @@ export default function GuestRoute({ children }) {
 
   if (loading) {
     return (
-      <div className="min-h-[calc(100vh-140px)] flex items-center justify-center">
+      <div className="min-h-[calc(100vh-140px)] bg-canvas flex items-center justify-center">
         <Spinner size="lg" label="Loading..." />
       </div>
     );

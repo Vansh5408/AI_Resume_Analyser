@@ -1,5 +1,32 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Upload,
+  FileText,
+  FileCheck2,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Lightbulb,
+  Sparkles,
+  Download,
+  Printer,
+  Clock,
+  X,
+  MessageSquare,
+  Mail,
+  RefreshCw,
+  ChevronRight,
+  Plus,
+  ArrowLeft,
+  ShieldCheck,
+  Target,
+  Zap,
+  ListChecks,
+  Check,
+  BarChart3,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import api, { AI_REQUEST_TIMEOUT, getApiErrorMessage } from '../services/api';
 import {
@@ -11,6 +38,11 @@ import {
 } from '../constants/options';
 import { triggerBlobDownload, sanitizeFilename } from '../utils/download';
 import ScoreRing from '../components/ScoreRing';
+import SpotlightCard from '../components/SpotlightCard';
+import SegmentedControl from '../components/SegmentedControl';
+import AnimatedNumber from '../components/AnimatedNumber';
+import PageTransition from '../components/PageTransition';
+import { Skeleton, SkeletonCard } from '../components/Skeleton';
 import Spinner from '../components/Spinner';
 import ErrorBanner from '../components/ErrorBanner';
 import AiModeBadge from '../components/AiModeBadge';
@@ -18,33 +50,81 @@ import ResumeHistoryDrawer from '../components/resume/ResumeHistoryDrawer';
 import ResumeEnhancerPanel from '../components/resume/ResumeEnhancerPanel';
 import ResumeRescorePanel from '../components/resume/ResumeRescorePanel';
 import CoverLetterPanel from '../components/resume/CoverLetterPanel';
-import {
-  HiOutlineUpload,
-  HiOutlineDocumentText,
-  HiOutlineCheckCircle,
-  HiOutlineXCircle,
-  HiOutlineExclamation,
-  HiOutlineLightBulb,
-  HiOutlineSparkles,
-  HiOutlineDownload,
-  HiOutlinePrinter,
-  HiOutlineClock,
-  HiOutlineX,
-  HiOutlineChatAlt2,
-  HiOutlineMail,
-  HiOutlineRefresh,
-} from 'react-icons/hi';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MIN_JD_LEN = 20;
 const MAX_JD_LEN = 15000;
 
-function ExpandableChipList({ items = [], initialCount = 20, chipClass, emptyText, interactiveSet, onToggleItem }) {
+const FACTOR_META = [
+  { label: 'Keyword Match', key: 'keywordScore', weight: '35%', hint: 'JD skill & term alignment' },
+  { label: 'Sections', key: 'sectionScore', weight: '20%', hint: 'Core resume structure' },
+  { label: 'Action Verbs', key: 'actionVerbScore', weight: '15%', hint: 'Impact-led phrasing' },
+  { label: 'Formatting', key: 'formattingScore', weight: '20%', hint: 'ATS readability & bullets' },
+  { label: 'Length & Density', key: 'lengthDensityScore', weight: '10%', hint: 'Optimal depth & metrics' },
+];
+
+function getScoreTier(score) {
+  const num = Number(score) || 0;
+  if (num >= 80) return { label: 'Interview Ready', glow: 'bg-emerald-500/15', badge: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25' };
+  if (num >= 60) return { label: 'Competitive Fit', glow: 'bg-amber-500/15', badge: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25' };
+  if (num >= 40) return { label: 'Needs Tuning', glow: 'bg-orange-500/15', badge: 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/25' };
+  return { label: 'High Gap Risk', glow: 'bg-rose-500/15', badge: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25' };
+}
+
+function getJdReadiness(length) {
+  if (length === 0) return { pct: 0, label: 'Empty', bar: 'bg-strong', text: 'text-ink-muted' };
+  if (length < MIN_JD_LEN) {
+    return {
+      pct: Math.max(6, Math.round((length / MIN_JD_LEN) * 18)),
+      label: `Too short (+${MIN_JD_LEN - length})`,
+      bar: 'bg-rose-500',
+      text: 'text-rose-600 dark:text-rose-400',
+    };
+  }
+  if (length < 250) return { pct: 42, label: 'Basic', bar: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400' };
+  if (length < 700) return { pct: 74, label: 'Strong', bar: 'bg-indigo-500', text: 'text-brand' };
+  return { pct: 100, label: 'Optimal', bar: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400' };
+}
+
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function hasPdfMagicBytes(file) {
+  try {
+    const buffer = await file.slice(0, 5).arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    // "%PDF-" = [0x25, 0x50, 0x44, 0x46, 0x2D]
+    return (
+      bytes.length === 5 &&
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46 &&
+      bytes[4] === 0x2d
+    );
+  } catch {
+    // Allow backend validation to run if browser fails to slice blob
+    return true;
+  }
+}
+
+function ExpandableChipList({
+  items = [],
+  initialCount = 20,
+  chipClass,
+  emptyText,
+  interactiveSet,
+  onToggleItem,
+}) {
   const [expanded, setExpanded] = useState(false);
   const safeItems = Array.isArray(items) ? items : [];
 
   if (safeItems.length === 0) {
-    return emptyText ? <p className="text-xs text-slate-400">{emptyText}</p> : null;
+    return emptyText ? <p className="text-xs text-ink-muted italic">{emptyText}</p> : null;
   }
 
   const visible = expanded ? safeItems : safeItems.slice(0, initialCount);
@@ -61,20 +141,27 @@ function ExpandableChipList({ items = [], initialCount = 20, chipClass, emptyTex
               type="button"
               onClick={() => onToggleItem(item)}
               aria-pressed={isChecked}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full border transition-all ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full border transition-all ${
                 isChecked
-                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300 line-through opacity-80'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35 line-through opacity-80'
                   : chipClass
               }`}
               title={isChecked ? 'Click to unmark as added' : 'Click to mark as added to your resume'}
             >
-              {isChecked && <HiOutlineCheckCircle className="w-3.5 h-3.5" />}
+              {isChecked ? (
+                <Check className="w-3 h-3 flex-shrink-0" />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full bg-current opacity-50 flex-shrink-0" />
+              )}
               {item}
             </button>
           );
         }
         return (
-          <span key={item} className={`px-2.5 py-1 text-xs font-medium rounded-full ${chipClass}`}>
+          <span
+            key={item}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full border ${chipClass}`}
+          >
             {item}
           </span>
         );
@@ -83,7 +170,7 @@ function ExpandableChipList({ items = [], initialCount = 20, chipClass, emptyTex
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
-          className="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
+          className="px-2.5 py-1 text-xs font-semibold font-mono rounded-full bg-surface-2 border border-subtle text-ink-2 hover:text-ink hover:border-strong transition-colors"
         >
           {expanded ? 'Show less' : `+${hiddenCount} more`}
         </button>
@@ -103,6 +190,7 @@ export default function ResumeAnalyzer() {
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [formError, setFormError] = useState('');
+  const [validatingFile, setValidatingFile] = useState(false);
 
   const [result, setResult] = useState(null);
   const [improvedResume, setImprovedResume] = useState(null);
@@ -110,11 +198,14 @@ export default function ResumeAnalyzer() {
   const [coverLetters, setCoverLetters] = useState([]);
   const [checkedKeywords, setCheckedKeywords] = useState(() => new Set());
   const [activeTab, setActiveTab] = useState('analysis'); // analysis | enhance | rescore | cover-letter
+  const [showUploadForm, setShowUploadForm] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyCount, setHistoryCount] = useState(null);
   const [exporting, setExporting] = useState('');
 
   const fileInputRef = useRef(null);
   const requestCounterRef = useRef(0);
+  const fileCheckCounterRef = useRef(0);
 
   const hydrateResult = useCallback((data) => {
     setResult(data);
@@ -125,8 +216,24 @@ export default function ResumeAnalyzer() {
       setJobDescription(data.jobDescription);
     }
     setActiveTab('analysis');
+    setShowUploadForm(false);
     setLoadError('');
   }, []);
+
+  // Lightweight history total fetch for header pill
+  const refreshHistoryCount = useCallback(async () => {
+    try {
+      const res = await api.get('/resume/history?page=1&limit=1');
+      const total = res.data?.pagination?.total;
+      if (typeof total === 'number') setHistoryCount(total);
+    } catch {
+      // Non-critical indicator; fail silently
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshHistoryCount();
+  }, [refreshHistoryCount]);
 
   // Load saved analysis when route param :id changes
   useEffect(() => {
@@ -160,14 +267,22 @@ export default function ResumeAnalyzer() {
     };
   }, [routeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const validateAndSetFile = (selected) => {
+  const validateAndSetFile = async (selected) => {
     if (!selected) return;
-    const isPdf =
+    const checkId = ++fileCheckCounterRef.current;
+
+    const isPdfExtOrMime =
       selected.type === 'application/pdf' ||
       selected.name?.toLowerCase().endsWith('.pdf');
-    if (!isPdf) {
+    if (!isPdfExtOrMime) {
       setFormError('Please select a valid PDF file (.pdf).');
       toast.error('Please select a PDF file');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    if (selected.size === 0) {
+      setFormError('Selected PDF file is empty.');
+      toast.error('Selected file is empty');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
@@ -177,6 +292,19 @@ export default function ResumeAnalyzer() {
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
+
+    setValidatingFile(true);
+    const magicOk = await hasPdfMagicBytes(selected);
+    if (checkId !== fileCheckCounterRef.current) return;
+    setValidatingFile(false);
+
+    if (!magicOk) {
+      setFormError('This file does not appear to be a real PDF document (invalid PDF header).');
+      toast.error('Invalid PDF file signature');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     setFormError('');
     setFile(selected);
   };
@@ -188,6 +316,8 @@ export default function ResumeAnalyzer() {
   };
 
   const handleClearFile = () => {
+    fileCheckCounterRef.current += 1;
+    setValidatingFile(false);
     setFile(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -209,7 +339,9 @@ export default function ResumeAnalyzer() {
   const handleDragLeave = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    setDragActive(false);
+    if (!e.currentTarget.contains(e.relatedTarget)) {
+      setDragActive(false);
+    }
   };
 
   const handleAnalyze = async (e) => {
@@ -232,6 +364,7 @@ export default function ResumeAnalyzer() {
 
     const reqId = ++requestCounterRef.current;
     setLoading(true);
+    setShowUploadForm(false);
     setResult(null);
     setImprovedResume(null);
     setCoverLetters([]);
@@ -251,6 +384,7 @@ export default function ResumeAnalyzer() {
       if (reqId !== requestCounterRef.current) return;
       const data = res.data?.data;
       hydrateResult(data);
+      refreshHistoryCount();
       const newId = getResourceId(data);
       if (newId) navigate(`/resume-analyzer/${newId}`, { replace: true });
       toast.success('Analysis complete!');
@@ -258,6 +392,7 @@ export default function ResumeAnalyzer() {
       if (reqId !== requestCounterRef.current) return;
       const msg = getApiErrorMessage(err, 'Resume analysis failed. Please try again.');
       setFormError(msg);
+      setShowUploadForm(true);
       toast.error(msg);
     } finally {
       if (reqId === requestCounterRef.current) setLoading(false);
@@ -319,555 +454,1006 @@ export default function ResumeAnalyzer() {
   };
 
   const analysisId = getResourceId(result);
-  const trimmedJdLen = jobDescription.trim().length;
+  const trimmedJd = jobDescription.trim();
+  const trimmedJdLen = trimmedJd.length;
+  const jdWords = trimmedJd ? trimmedJd.split(/\s+/).length : 0;
+  const jdReadiness = getJdReadiness(trimmedJdLen);
+
+  const isUploadView = !loading && !loadingSaved && (!result || showUploadForm);
 
   const factorBreakdown = result
-    ? [
-        { label: 'Keyword Match', value: result.keywordScore },
-        { label: 'Formatting', value: result.formattingScore },
-        { label: 'Sections', value: result.sectionScore },
-        { label: 'Action Verbs', value: result.actionVerbScore },
-        { label: 'Length & Density', value: result.lengthDensityScore },
-      ].filter((item) => typeof item.value === 'number')
+    ? FACTOR_META.map((meta) => ({
+        ...meta,
+        value: result[meta.key],
+      })).filter((item) => typeof item.value === 'number')
     : [];
 
+  const originalBreakdownMap = result
+    ? {
+        keywordScore: result.keywordScore,
+        formattingScore: result.formattingScore,
+        sectionScore: result.sectionScore,
+        actionVerbScore: result.actionVerbScore,
+        lengthDensityScore: result.lengthDensityScore,
+      }
+    : {};
+
+  const scoreTier = result ? getScoreTier(result.atsScore) : null;
+
+  const sectionEntries = result?.sectionAnalysis ? Object.entries(result.sectionAnalysis) : [];
+  const sectionsFoundCount = sectionEntries.filter(([, present]) => Boolean(present)).length;
+
+  const missingKeywords = Array.isArray(result?.missingKeywords) ? result.missingKeywords : [];
+  const checklistPct =
+    missingKeywords.length > 0
+      ? Math.round((checkedKeywords.size / missingKeywords.length) * 100)
+      : 0;
+
+  const studioTabs = [
+    { value: 'analysis', label: 'Overview', icon: BarChart3 },
+    { value: 'enhance', label: 'AI Enhancer', icon: Sparkles },
+    { value: 'rescore', label: 'Re-Score Lab', icon: RefreshCw },
+    {
+      value: 'cover-letter',
+      label: 'Cover Letter',
+      icon: Mail,
+      badge: coverLetters.length > 0 ? coverLetters.length : undefined,
+    },
+  ];
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fade-in">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
-        <div>
-          <h1 className="text-3xl font-bold text-slate-900">AI Resume Analyzer</h1>
-          <p className="text-slate-500 mt-1">
-            Upload a PDF resume, check 5-factor ATS scores, re-score edits, and draft cover letters
-          </p>
+    <PageTransition className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      {/* Studio Header Bar */}
+      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-subtle">
+        <div className="min-w-0 space-y-1.5">
+          {/* File Breadcrumb */}
+          <nav aria-label="Breadcrumb" className="flex items-center flex-wrap gap-1.5 text-xs">
+            <span className="font-mono uppercase tracking-wider text-ink-muted">
+              Resume Studio
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-ink-muted" />
+            <span
+              className="font-medium text-ink truncate max-w-[260px] sm:max-w-sm"
+              title={result?.fileName || 'New Scan'}
+            >
+              {isUploadView ? 'New Analysis' : result?.fileName || 'Analysis Report'}
+            </span>
+            {result && !isUploadView && (
+              <AiModeBadge
+                aiPowered={result.aiPowered}
+                usedFallback={result.usedFallback}
+                className="ml-1"
+              />
+            )}
+          </nav>
+
+          <h1 className="text-2xl sm:text-3xl font-display font-bold text-ink tracking-tight">
+            {isUploadView ? 'AI Resume Analyzer' : result?.fileName || 'Resume Analysis'}
+          </h1>
+          {isUploadView && (
+            <p className="text-sm text-ink-muted">
+              5-factor ATS scoring, keyword gap checklists, AI bullet rewrites, instant re-scoring,
+              and tailored cover letters.
+            </p>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => setHistoryOpen(true)}
-          className="btn-secondary inline-flex items-center justify-center gap-2 text-sm py-2 px-4 self-start sm:self-auto no-print"
-        >
-          <HiOutlineClock className="w-4 h-4" />
-          Saved History
-        </button>
-      </div>
 
-      <ErrorBanner message={loadError} onRetry={() => routeId && navigate(0)} className="mb-6" />
+        {/* Studio Toolbar */}
+        <div className="flex flex-wrap items-center gap-2 no-print flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="btn-secondary !py-2 !px-3.5 text-xs inline-flex items-center gap-2"
+          >
+            <Clock className="w-4 h-4" />
+            <span>Saved History</span>
+            {typeof historyCount === 'number' && (
+              <span className="px-1.5 py-0.5 rounded-md bg-surface-2 border border-subtle font-mono text-[10px] font-bold text-ink tabular-nums">
+                {historyCount}
+              </span>
+            )}
+          </button>
 
-      <div className="grid lg:grid-cols-12 gap-8 items-start">
-        {/* Upload Form */}
-        <div className="lg:col-span-5 card no-print lg:sticky lg:top-24">
-          <form onSubmit={handleAnalyze} noValidate className="space-y-5">
-            <h2 className="text-lg font-bold text-slate-900">
-              {result ? 'Analyze Another Resume' : 'New Analysis'}
-            </h2>
-
-            <ErrorBanner message={formError} />
-
-            {/* Drag-and-Drop PDF Upload */}
-            <div>
-              <span className="block text-sm font-semibold text-slate-700 mb-2">Resume (PDF, max 5MB)</span>
-              <div
-                onDrop={handleDrop}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                className={`relative rounded-xl border-2 border-dashed transition-all focus-within:ring-2 focus-within:ring-primary-500 focus-within:ring-offset-2 ${
-                  dragActive
-                    ? 'border-primary-500 bg-primary-50'
-                    : file
-                    ? 'border-emerald-300 bg-emerald-50/40'
-                    : 'border-slate-300 hover:border-primary-400 hover:bg-slate-50'
-                }`}
+          {result && !isUploadView && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowUploadForm(true)}
+                className="btn-secondary !py-2 !px-3.5 text-xs inline-flex items-center gap-1.5"
               >
-                <label
-                  htmlFor="resume-file-input"
-                  className="flex flex-col items-center justify-center w-full py-8 px-4 cursor-pointer text-center"
-                >
-                  {file ? (
-                    <>
-                      <HiOutlineDocumentText className="w-10 h-10 text-emerald-600 mb-2" />
-                      <p className="text-sm font-semibold text-slate-800 max-w-full truncate px-2">
-                        {file.name}
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {(file.size / 1024).toFixed(1)} KB · Click or drop to replace
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <HiOutlineUpload className="w-10 h-10 text-slate-400 mb-2" />
-                      <p className="text-sm font-medium text-slate-700">
-                        {dragActive ? 'Drop PDF here' : 'Click to upload or drag & drop'}
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5">PDF only · Up to 5MB</p>
-                    </>
-                  )}
-                  <input
-                    ref={fileInputRef}
-                    id="resume-file-input"
-                    type="file"
-                    accept="application/pdf,.pdf"
-                    onChange={handleFileChange}
-                    className="sr-only"
-                  />
-                </label>
+                <Plus className="w-3.5 h-3.5" />
+                New Scan
+              </button>
 
-                {file && (
+              {analysisId && (
+                <div className="inline-flex items-center rounded-xl border border-subtle bg-surface overflow-hidden">
                   <button
                     type="button"
-                    onClick={handleClearFile}
-                    className="absolute top-2.5 right-2.5 p-1 rounded-full bg-white text-slate-500 hover:text-red-600 border border-slate-200 shadow-sm"
-                    aria-label="Remove selected file"
+                    onClick={() => handleExport('md')}
+                    disabled={Boolean(exporting)}
+                    className="px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink hover:bg-surface-2 transition-colors inline-flex items-center gap-1 border-r border-subtle disabled:opacity-50"
+                    title="Export Markdown report"
                   >
-                    <HiOutlineX className="w-4 h-4" />
+                    <Download className="w-3.5 h-3.5" />
+                    {exporting === 'md' ? '...' : 'MD'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('json')}
+                    disabled={Boolean(exporting)}
+                    className="px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink hover:bg-surface-2 transition-colors inline-flex items-center gap-1 border-r border-subtle disabled:opacity-50"
+                    title="Export JSON report"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {exporting === 'json' ? '...' : 'JSON'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink hover:bg-surface-2 transition-colors inline-flex items-center gap-1"
+                    title="Print PDF report"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print
+                  </button>
+                </div>
+              )}
+
+              {analysisId && (
+                <Link
+                  to={`/interview?analysisId=${analysisId}`}
+                  className="btn-primary !py-2 !px-4 text-xs inline-flex items-center gap-1.5 shadow-sm"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Practice Tailored Interview
+                </Link>
+              )}
+            </>
+          )}
+
+          {result && isUploadView && (
+            <button
+              type="button"
+              onClick={() => setShowUploadForm(false)}
+              className="btn-secondary !py-2 !px-3.5 text-xs inline-flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Report
+            </button>
+          )}
+        </div>
+      </header>
+
+      <ErrorBanner
+        message={loadError}
+        onRetry={() => routeId && navigate(0)}
+      />
+
+      {/* Print-only report summary header */}
+      {result && !isUploadView && (
+        <div className="hidden print:block pb-4 mb-4 border-b border-slate-300">
+          <p className="text-xs uppercase tracking-wider text-slate-500">
+            AI CareerForge — Resume ATS Report
+          </p>
+          <h2 className="text-xl font-bold text-slate-900 mt-1">{result.fileName}</h2>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Generated {result.createdAt ? formatDate(result.createdAt) : 'Today'} · ATS Score:{' '}
+            {result.atsScore}%
+          </p>
+        </div>
+      )}
+
+      {/* VIEW 1: TWO-COLUMN UPLOAD COMMAND WORKSPACE */}
+      {isUploadView && (
+        <div className="grid lg:grid-cols-12 gap-6 items-start">
+          {/* Left: Upload + JD Form */}
+          <SpotlightCard className="lg:col-span-7 p-6 sm:p-7">
+            <form onSubmit={handleAnalyze} noValidate className="space-y-6">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-display font-bold text-ink">
+                  Start New Analysis
+                </h2>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-ink-muted">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                  PDF Header Verified
+                </span>
+              </div>
+
+              <ErrorBanner message={formError} />
+
+              {/* Tactile Magnetic PDF Dropzone */}
+              <div>
+                <span className="block text-xs font-semibold text-ink-2 mb-2">
+                  Resume Document <span className="text-ink-muted font-normal">(PDF · max 5MB)</span>
+                </span>
+
+                <motion.div
+                  onDrop={handleDrop}
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  animate={{
+                    scale: dragActive ? 1.01 : 1,
+                  }}
+                  transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+                  className={`relative rounded-2xl border-2 border-dashed transition-colors focus-within:ring-2 focus-within:ring-brand focus-within:ring-offset-2 focus-within:ring-offset-canvas ${
+                    dragActive
+                      ? 'border-brand bg-indigo-500/[0.08] shadow-[0_0_0_4px_rgba(99,102,241,0.16)]'
+                      : file
+                      ? 'border-emerald-500/45 bg-emerald-500/[0.04]'
+                      : 'border-strong/80 bg-surface-2/40 hover:border-brand/60 hover:bg-indigo-500/[0.03]'
+                  }`}
+                >
+                  <label
+                    htmlFor="resume-file-input"
+                    className="flex flex-col items-center justify-center w-full py-10 px-5 cursor-pointer text-center"
+                  >
+                    {validatingFile ? (
+                      <>
+                        <Spinner size="lg" label="Validating PDF" className="mb-3" />
+                        <p className="text-sm font-semibold text-ink">Verifying PDF signature...</p>
+                      </>
+                    ) : file ? (
+                      <div className="w-full max-w-md space-y-3">
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                          <FileCheck2 className="w-6 h-6" />
+                        </div>
+                        <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-xl bg-surface border border-emerald-500/25 shadow-sm max-w-full">
+                          <FileText className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                          <span className="text-sm font-semibold text-ink truncate">
+                            {file.name}
+                          </span>
+                          <span className="text-[11px] font-mono text-ink-muted flex-shrink-0">
+                            {formatFileSize(file.size)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-ink-muted">
+                          Verified PDF · Click or drop another file to replace
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <motion.div
+                          animate={dragActive ? { y: -4 } : { y: 0 }}
+                          className={`w-14 h-14 flex items-center justify-center rounded-2xl mb-3 border transition-colors ${
+                            dragActive
+                              ? 'bg-brand-600 text-white border-brand-500 shadow-lg shadow-indigo-500/25'
+                              : 'bg-surface border-subtle text-brand'
+                          }`}
+                        >
+                          <Upload className="w-6 h-6" />
+                        </motion.div>
+                        <p className="text-sm font-semibold text-ink">
+                          {dragActive ? 'Release to attach PDF' : 'Drop your resume PDF here'}
+                        </p>
+                        <p className="text-xs text-ink-muted mt-1">
+                          or <span className="text-brand font-medium underline underline-offset-2">browse files</span> · PDF only · Up to 5 MB
+                        </p>
+                      </>
+                    )}
+
+                    <input
+                      ref={fileInputRef}
+                      id="resume-file-input"
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      onChange={handleFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {file && (
+                    <button
+                      type="button"
+                      onClick={handleClearFile}
+                      className="absolute top-3 right-3 p-1.5 rounded-xl bg-surface text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 border border-subtle shadow-sm transition-colors"
+                      aria-label="Remove selected file"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </motion.div>
+              </div>
+
+              {/* Job Description Editor + Readiness Meter */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="job-description-input"
+                    className="text-xs font-semibold text-ink-2"
+                  >
+                    Target Job Description
+                  </label>
+                  <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+                    <span className={jdReadiness.text}>{jdReadiness.label}</span>
+                    <span className="text-ink-muted">
+                      {trimmedJdLen.toLocaleString()} / {MAX_JD_LEN.toLocaleString()}
+                    </span>
+                    {jobDescription && (
+                      <button
+                        type="button"
+                        onClick={() => setJobDescription('')}
+                        className="font-sans text-xs text-ink-muted hover:text-ink transition-colors"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <textarea
+                  id="job-description-input"
+                  value={jobDescription}
+                  onChange={(e) => setJobDescription(e.target.value)}
+                  placeholder="Paste the full job description (responsibilities, required skills, qualifications)..."
+                  rows={9}
+                  maxLength={MAX_JD_LEN}
+                  className="input-field resize-y text-sm leading-relaxed bg-surface-2/50"
+                  disabled={loading}
+                />
+
+                {/* Quality Readiness Meter */}
+                <div className="space-y-1">
+                  <div className="h-1.5 w-full rounded-full bg-surface-2 overflow-hidden border border-subtle">
+                    <motion.div
+                      initial={false}
+                      animate={{ width: `${jdReadiness.pct}%` }}
+                      transition={{ duration: 0.3 }}
+                      className={`h-full rounded-full ${jdReadiness.bar}`}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                    <span>
+                      {trimmedJdLen > 0 && trimmedJdLen < MIN_JD_LEN
+                        ? `Add ${MIN_JD_LEN - trimmedJdLen} more characters to run ATS scan.`
+                        : 'More detail yields sharper keyword & bullet tailoring.'}
+                    </span>
+                    <span className="font-mono tabular-nums">{jdWords} words</span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || validatingFile}
+                className="btn-primary w-full flex items-center justify-center gap-2 text-sm sm:text-base py-3 font-semibold"
+              >
+                {loading ? (
+                  <>
+                    <Spinner size="sm" light label="Analyzing resume" />
+                    Analyzing Resume...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    Analyze Resume
+                  </>
                 )}
+              </button>
+            </form>
+          </SpotlightCard>
+
+          {/* Right: Studio Preview & Scoring Guide */}
+          <aside className="lg:col-span-5 space-y-4">
+            <div className="surface-card p-6 space-y-5">
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-widest text-brand mb-2">
+                  <Target className="w-3.5 h-3.5" />
+                  Scoring Engine
+                </span>
+                <h3 className="text-lg font-display font-bold text-ink tracking-tight">
+                  5-Factor ATS Telemetry
+                </h3>
+                <p className="text-xs text-ink-muted mt-1 leading-relaxed">
+                  Every scan evaluates your resume across five weighted pillars before generating
+                  tailored AI improvements.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {FACTOR_META.map((factor, idx) => (
+                  <div key={factor.key} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-ink">{factor.label}</span>
+                      <span className="font-mono font-bold text-brand">{factor.weight}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-surface-2 overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: factor.weight }}
+                        transition={{ delay: 0.08 * idx, duration: 0.55 }}
+                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-teal-400"
+                      />
+                    </div>
+                    <p className="text-[11px] text-ink-muted">{factor.hint}</p>
+                  </div>
+                ))}
               </div>
             </div>
 
-            {/* Job Description */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="job-description-input" className="text-sm font-semibold text-slate-700">
-                  Target Job Description
-                </label>
-                <span
-                  className={`text-xs font-medium ${
-                    trimmedJdLen >= MIN_JD_LEN ? 'text-emerald-700' : 'text-slate-400'
-                  }`}
-                >
-                  {trimmedJdLen.toLocaleString()} / {MAX_JD_LEN.toLocaleString()}
-                </span>
-              </div>
-              <textarea
-                id="job-description-input"
-                value={jobDescription}
-                onChange={(e) => setJobDescription(e.target.value)}
-                placeholder="Paste the job description here (skills, responsibilities, qualifications)..."
-                rows={8}
-                maxLength={MAX_JD_LEN}
-                className="input-field resize-y text-sm"
-                disabled={loading}
-              />
-              {trimmedJdLen > 0 && trimmedJdLen < MIN_JD_LEN && (
-                <p className="text-xs text-amber-700 mt-1">
-                  Add {MIN_JD_LEN - trimmedJdLen} more characters to enable analysis.
-                </p>
-              )}
+            {/* Studio Modules Grid */}
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                {
+                  icon: ListChecks,
+                  title: 'Keyword Checklist',
+                  desc: 'Track missing JD skills live',
+                },
+                {
+                  icon: Sparkles,
+                  title: 'AI Diff Enhancer',
+                  desc: 'Side-by-side bullet upgrades',
+                },
+                {
+                  icon: RefreshCw,
+                  title: 'Re-Score Lab',
+                  desc: 'Test edits before re-exporting',
+                },
+                {
+                  icon: Mail,
+                  title: 'Cover Letter Studio',
+                  desc: 'Tone-matched drafts saved',
+                },
+              ].map((mod) => {
+                const Icon = mod.icon;
+                return (
+                  <div
+                    key={mod.title}
+                    className="surface-card-hover p-4 space-y-1.5"
+                  >
+                    <div className="w-8 h-8 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-brand flex items-center justify-center">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <p className="text-xs font-semibold text-ink">{mod.title}</p>
+                    <p className="text-[11px] text-ink-muted leading-snug">{mod.desc}</p>
+                  </div>
+                );
+              })}
             </div>
 
             <button
-              type="submit"
-              disabled={loading}
-              className="btn-primary w-full flex items-center justify-center gap-2 text-base py-3"
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="surface-card-hover w-full p-4 flex items-center justify-between text-left"
             >
-              {loading ? (
-                <>
-                  <Spinner size="sm" light label="Analyzing resume" />
-                  Analyzing Resume...
-                </>
-              ) : (
-                <>
-                  <HiOutlineLightBulb className="w-5 h-5" />
-                  Analyze Resume
-                </>
-              )}
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-surface-2 border border-subtle text-ink-2 flex items-center justify-center">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-ink">Browse Saved Analyses</p>
+                  <p className="text-[11px] text-ink-muted">
+                    {typeof historyCount === 'number'
+                      ? `${historyCount} previous scan${historyCount === 1 ? '' : 's'} ready to reopen`
+                      : 'Reopen reports, drafts, and cover letters'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-ink-muted" />
             </button>
-          </form>
+          </aside>
         </div>
+      )}
 
-        {/* Results Panel */}
-        <div className="lg:col-span-7">
-          {!result && !loading && !loadingSaved && (
-            <div className="card flex flex-col items-center justify-center min-h-[420px] text-center">
-              <HiOutlineDocumentText className="w-16 h-16 text-slate-300 mb-4" />
-              <h3 className="text-lg font-semibold text-slate-700">Ready to Analyze</h3>
-              <p className="text-sm text-slate-500 mt-1 max-w-sm">
-                Upload a PDF resume and job description to get ATS scores, keyword gaps, re-scoring, and cover letters.
-              </p>
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(true)}
-                className="btn-secondary mt-5 text-sm py-2 px-4 inline-flex items-center gap-1.5"
-              >
-                <HiOutlineClock className="w-4 h-4" />
-                Browse Saved Analyses
-              </button>
-            </div>
-          )}
+      {/* VIEW 2: LOADING SKELETON */}
+      {(loading || loadingSaved) && (
+        <div className="space-y-6" aria-busy="true">
+          <div className="surface-card p-8 flex flex-col items-center justify-center text-center gap-3">
+            <Spinner size="xl" label="Processing resume" />
+            <h2 className="text-lg font-display font-bold text-ink">
+              {loadingSaved ? 'Loading saved analysis...' : 'Analyzing your resume...'}
+            </h2>
+            <p className="text-sm text-ink-muted max-w-md">
+              Evaluating keyword density, section completeness, formatting integrity, and action
+              verbs against the target role.
+            </p>
+          </div>
+          <div className="grid md:grid-cols-3 gap-4">
+            <SkeletonCard />
+            <SkeletonCard />
+            <SkeletonCard />
+          </div>
+          <div className="surface-card p-6 space-y-3">
+            <Skeleton className="h-5 w-48 rounded-md" />
+            <Skeleton className="h-3 w-full rounded-md" />
+            <Skeleton className="h-3 w-5/6 rounded-md" />
+            <Skeleton className="h-3 w-2/3 rounded-md" />
+          </div>
+        </div>
+      )}
 
-          {(loading || loadingSaved) && (
-            <div className="card flex flex-col items-center justify-center min-h-[420px] gap-3">
-              <Spinner size="xl" label="Processing resume" />
-              <h3 className="text-lg font-semibold text-slate-700">
-                {loadingSaved ? 'Loading saved analysis...' : 'Analyzing your resume...'}
-              </h3>
-              <p className="text-sm text-slate-500">
-                Reviewing keywords, structure, formatting, and action verbs
-              </p>
-            </div>
-          )}
+      {/* VIEW 3: RESULTS STUDIO WORKSPACE */}
+      {result && !loading && !loadingSaved && !showUploadForm && (
+        <div className="space-y-6">
+          {/* Hero Score Studio Card */}
+          <SpotlightCard className="p-6 sm:p-8">
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute -top-28 -left-24 w-96 h-96 rounded-full blur-3xl opacity-80 ${
+                scoreTier?.glow || 'bg-indigo-500/10'
+              }`}
+            />
 
-          {result && !loading && !loadingSaved && (
-            <div className="space-y-5 animate-slide-up">
-              {/* Result Header & Actions */}
-              <div className="card space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <h2 className="text-lg font-bold text-slate-900 truncate" title={result.fileName}>
-                        {result.fileName || 'Analyzed Resume'}
-                      </h2>
-                      <AiModeBadge aiPowered={result.aiPowered} usedFallback={result.usedFallback} />
-                    </div>
-                    <p className="text-xs text-slate-500">
-                      {result.createdAt ? `Analyzed ${formatDate(result.createdAt)}` : 'Latest scan'}
-                      {typeof result.wordCount === 'number' ? ` · ${result.wordCount} words` : ''}
-                      {typeof result.bulletCount === 'number' ? ` · ${result.bulletCount} bullets` : ''}
-                      {typeof result.hasMetrics === 'boolean'
-                        ? result.hasMetrics
-                          ? ' · Metrics detected'
-                          : ' · No metrics detected'
-                        : ''}
-                    </p>
-                  </div>
-
-                  {/* Export / Print / Interview actions */}
-                  <div className="flex flex-wrap gap-2 no-print flex-shrink-0">
-                    {analysisId && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleExport('md')}
-                          disabled={Boolean(exporting)}
-                          className="btn-secondary !py-1.5 !px-3 text-xs inline-flex items-center gap-1"
-                        >
-                          <HiOutlineDownload className="w-3.5 h-3.5" />
-                          {exporting === 'md' ? '...' : 'MD'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleExport('json')}
-                          disabled={Boolean(exporting)}
-                          className="btn-secondary !py-1.5 !px-3 text-xs inline-flex items-center gap-1"
-                        >
-                          <HiOutlineDownload className="w-3.5 h-3.5" />
-                          {exporting === 'json' ? '...' : 'JSON'}
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="btn-secondary !py-1.5 !px-3 text-xs inline-flex items-center gap-1"
+            <div className="relative space-y-6">
+              <div className="grid lg:grid-cols-12 gap-8 items-center">
+                {/* Primary Score Ring */}
+                <div className="lg:col-span-4 flex flex-col items-center justify-center lg:border-r lg:border-subtle lg:pr-6">
+                  <ScoreRing
+                    score={result.atsScore}
+                    size={152}
+                    label="Overall ATS Score"
+                    suffix="%"
+                    subtitle={scoreTier?.label}
+                  />
+                  {scoreTier && (
+                    <span
+                      className={`mt-3 px-3 py-1 rounded-full text-xs font-semibold border ${scoreTier.badge}`}
                     >
-                      <HiOutlinePrinter className="w-3.5 h-3.5" />
-                      Print
-                    </button>
+                      {scoreTier.label}
+                    </span>
+                  )}
+                </div>
+
+                {/* 5 Animated Horizontal Breakdown Bars */}
+                <div className="lg:col-span-8 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-display font-bold text-ink uppercase tracking-wider">
+                      5-Factor Breakdown
+                    </h2>
+                    <span className="text-[11px] font-mono text-ink-muted">Weighted Score</span>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-x-6 gap-y-4">
+                    {factorBreakdown.map((item, idx) => (
+                      <div key={item.key} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-ink-2">
+                            {item.label}{' '}
+                            <span className="text-ink-muted font-mono text-[10px]">
+                              ({item.weight})
+                            </span>
+                          </span>
+                          <span
+                            className={`font-mono font-bold tabular-nums ${getScoreTextClass(
+                              item.value
+                            )}`}
+                          >
+                            <AnimatedNumber value={item.value} duration={750} suffix="%" />
+                          </span>
+                        </div>
+                        <div className="h-2.5 w-full rounded-full bg-surface-2 overflow-hidden border border-subtle">
+                          <motion.div
+                            initial={{ width: 0 }}
+                            animate={{ width: `${Math.min(100, Math.max(0, item.value))}%` }}
+                            transition={{
+                              delay: 0.06 * idx,
+                              duration: 0.65,
+                              ease: 'easeOut',
+                            }}
+                            className={`h-full rounded-full ${getScoreBarClass(item.value)}`}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Font-mono Telemetry Stat Pills */}
+              <div className="pt-5 border-t border-subtle flex flex-wrap items-center gap-2.5">
+                {typeof result.wordCount === 'number' && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 border border-subtle text-xs font-mono text-ink-2 tabular-nums">
+                    <span className="text-ink font-bold">{result.wordCount}</span> words
+                  </span>
+                )}
+                {typeof result.bulletCount === 'number' && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 border border-subtle text-xs font-mono text-ink-2 tabular-nums">
+                    <span className="text-ink font-bold">{result.bulletCount}</span> bullets
+                  </span>
+                )}
+                {typeof result.hasMetrics === 'boolean' && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono font-medium ${
+                      result.hasMetrics
+                        ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {result.hasMetrics ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    )}
+                    {result.hasMetrics ? 'Metrics Detected' : 'No Metrics Yet'}
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 border border-subtle text-xs font-mono text-ink-2 tabular-nums">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                    {result.matchedKeywords?.length || 0}
+                  </span>{' '}
+                  matched
+                </span>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 border border-subtle text-xs font-mono text-ink-2 tabular-nums">
+                  <span className="text-rose-600 dark:text-rose-400 font-bold">
+                    {missingKeywords.length}
+                  </span>{' '}
+                  missing
+                </span>
+                {result.createdAt && (
+                  <span className="sm:ml-auto text-xs font-mono text-ink-muted">
+                    Scanned {formatDate(result.createdAt)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </SpotlightCard>
+
+          {/* Studio Mode Switcher */}
+          {analysisId && (
+            <div className="no-print overflow-x-auto pb-1">
+              <SegmentedControl
+                options={studioTabs}
+                value={activeTab}
+                onChange={setActiveTab}
+                layoutId="resume-studio-tabs"
+                size="md"
+                ariaLabel="Resume studio views"
+              />
+            </div>
+          )}
+
+          {/* Tab Body with AnimatePresence */}
+          <AnimatePresence mode="wait">
+            {activeTab === 'analysis' && (
+              <motion.div
+                key="tab-analysis"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+                className="space-y-5"
+              >
+                {/* Section Audit Badges */}
+                {sectionEntries.length > 0 && (
+                  <div className="surface-card p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-display font-bold text-ink flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-brand" />
+                        Section Audit
+                      </h3>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-surface-2 border border-subtle text-ink-2 tabular-nums">
+                        {sectionsFoundCount} / {sectionEntries.length} Present
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                      {sectionEntries.map(([key, present]) => (
+                        <div
+                          key={key}
+                          className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold ${
+                            present
+                              ? 'bg-emerald-500/[0.08] border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-rose-500/[0.08] border-rose-500/25 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {present ? (
+                            <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-500" />
+                          ) : (
+                            <XCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+                          )}
+                          <span className="truncate">{formatSectionLabel(key)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Keywords Grid */}
+                <div className="grid lg:grid-cols-2 gap-5">
+                  {/* Matched Keywords */}
+                  <div className="surface-card p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-display font-bold text-ink flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                        Matched Keywords
+                      </h3>
+                      <span className="px-2 py-0.5 rounded-full text-xs font-mono font-bold bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                        {result.matchedKeywords?.length || 0}
+                      </span>
+                    </div>
+                    <ExpandableChipList
+                      items={result.matchedKeywords}
+                      initialCount={24}
+                      chipClass="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
+                      emptyText="No direct keyword matches detected yet."
+                    />
+                  </div>
+
+                  {/* Missing Keywords Interactive Checklist */}
+                  <div className="surface-card p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-display font-bold text-ink flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-500" />
+                        Missing Keywords Checklist
+                      </h3>
+                      <div className="flex items-center gap-2">
+                        {checkedKeywords.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCheckedKeywords(new Set())}
+                            className="text-[11px] text-ink-muted hover:text-ink transition-colors"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <span className="px-2 py-0.5 rounded-full text-xs font-mono font-bold bg-rose-500/10 border border-rose-500/25 text-rose-700 dark:text-rose-300 tabular-nums">
+                          {checkedKeywords.size}/{missingKeywords.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {missingKeywords.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="h-1.5 w-full rounded-full bg-surface-2 overflow-hidden border border-subtle">
+                          <motion.div
+                            initial={false}
+                            animate={{ width: `${checklistPct}%` }}
+                            transition={{ duration: 0.3 }}
+                            className="h-full rounded-full bg-emerald-500"
+                          />
+                        </div>
+                        <p className="text-[11px] text-ink-muted">
+                          Click keywords as you incorporate them into your resume ({checklistPct}%
+                          addressed).
+                        </p>
+                      </div>
+                    )}
+
+                    <ExpandableChipList
+                      items={missingKeywords}
+                      initialCount={20}
+                      chipClass="bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25 hover:bg-rose-500/20"
+                      interactiveSet={checkedKeywords}
+                      onToggleItem={toggleKeywordCheck}
+                      emptyText="Awesome — zero critical missing keywords detected!"
+                    />
                   </div>
                 </div>
 
-                {/* Score Rings */}
-                <div className="flex flex-wrap justify-center sm:justify-around gap-6 py-4 bg-slate-50 rounded-xl border border-slate-100">
-                  <ScoreRing score={result.atsScore} label="ATS Score" size={124} suffix="%" />
-                  <ScoreRing score={result.keywordScore} label="Keywords" size={96} suffix="%" />
-                  <ScoreRing score={result.formattingScore} label="Formatting" size={96} suffix="%" />
+                {/* Action Verbs */}
+                <div className="surface-card p-5 space-y-4">
+                  <h3 className="text-sm font-display font-bold text-ink flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-brand" />
+                    Action Verbs Audit
+                  </h3>
+                  <div className="grid sm:grid-cols-2 gap-5">
+                    <div className="p-4 rounded-xl bg-surface-2/60 border border-subtle space-y-2.5">
+                      <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 font-mono">
+                        DETECTED ({result.actionVerbsUsed?.length || 0})
+                      </p>
+                      <ExpandableChipList
+                        items={result.actionVerbsUsed}
+                        initialCount={12}
+                        chipClass="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
+                        emptyText="No strong action verbs detected yet."
+                      />
+                    </div>
+                    <div className="p-4 rounded-xl bg-surface-2/60 border border-subtle space-y-2.5">
+                      <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 font-mono">
+                        SUGGESTED ({result.actionVerbsMissing?.length || 0})
+                      </p>
+                      <ExpandableChipList
+                        items={result.actionVerbsMissing}
+                        initialCount={10}
+                        chipClass="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20"
+                        emptyText="Great variety of strong action verbs!"
+                      />
+                    </div>
+                  </div>
                 </div>
 
-                {analysisId && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1 no-print">
-                    <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Analysis views">
-                      {[
-                        { id: 'analysis', label: 'Analysis', icon: HiOutlineDocumentText },
-                        { id: 'enhance', label: 'AI Enhancer', icon: HiOutlineSparkles },
-                        { id: 'rescore', label: 'Re-Score', icon: HiOutlineRefresh },
-                        { id: 'cover-letter', label: `Cover Letter${coverLetters.length ? ` (${coverLetters.length})` : ''}`, icon: HiOutlineMail },
-                      ].map((tab) => {
-                        const Icon = tab.icon;
-                        const active = activeTab === tab.id;
+                {/* Prioritized Suggestion Cards */}
+                {result.suggestions?.length > 0 && (
+                  <div className="surface-card p-5 space-y-4 border-brand/20">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-display font-bold text-ink flex items-center gap-2">
+                        <Lightbulb className="w-4 h-4 text-brand" />
+                        Prioritized Improvement Plan
+                      </h3>
+                      <span className="text-xs font-mono text-ink-muted">
+                        {result.suggestions.length} action items
+                      </span>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      {result.suggestions.map((s, idx) => {
+                        const priority =
+                          idx < 2
+                            ? {
+                                label: 'High Impact',
+                                cls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25',
+                              }
+                            : idx < 4
+                            ? {
+                                label: 'Medium',
+                                cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25',
+                              }
+                            : {
+                                label: 'Polish',
+                                cls: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25',
+                              };
                         return (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => setActiveTab(tab.id)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-primary-600 text-white shadow-sm'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
+                          <div
+                            key={idx}
+                            className="p-4 rounded-xl bg-surface-2/60 border border-subtle flex flex-col justify-between gap-2.5"
                           >
-                            <Icon className="w-3.5 h-3.5" />
-                            {tab.label}
-                          </button>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="w-6 h-6 rounded-lg bg-brand/15 text-brand font-mono text-xs font-bold flex items-center justify-center">
+                                {idx + 1}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${priority.cls}`}
+                              >
+                                {priority.label}
+                              </span>
+                            </div>
+                            <p className="text-xs sm:text-sm text-ink-2 leading-relaxed">{s}</p>
+                          </div>
                         );
                       })}
                     </div>
-
-                    <Link
-                      to={`/interview?analysisId=${analysisId}`}
-                      className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 hover:underline"
-                    >
-                      <HiOutlineChatAlt2 className="w-4 h-4" />
-                      Practice Tailored Interview
-                    </Link>
                   </div>
                 )}
-              </div>
 
-              {/* Tab: Analysis */}
-              {activeTab === 'analysis' && (
-                <div className="space-y-5">
-                  {/* 5-Factor Breakdown */}
-                  {factorBreakdown.length > 0 && (
-                    <div className="card">
-                      <h3 className="text-base font-bold text-slate-900 mb-4">5-Factor Score Breakdown</h3>
-                      <div className="grid sm:grid-cols-2 gap-4">
-                        {factorBreakdown.map((item) => (
-                          <div key={item.label}>
-                            <div className="flex justify-between text-xs font-semibold mb-1.5">
-                              <span className="text-slate-700">{item.label}</span>
-                              <span className={`tabular-nums ${getScoreTextClass(item.value)}`}>
-                                {item.value}%
-                              </span>
-                            </div>
-                            <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 ${getScoreBarClass(item.value)}`}
-                                style={{ width: `${Math.min(100, Math.max(0, item.value))}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                {/* Deep AI Analysis */}
+                {result.aiAnalysis && (
+                  <div className="surface-card p-5 space-y-5">
+                    <h3 className="text-sm font-display font-bold text-ink flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-teal" />
+                      Deep Analysis
+                    </h3>
 
-                  {/* Section Analysis */}
-                  {result.sectionAnalysis && (
-                    <div className="card">
-                      <h3 className="text-base font-bold text-slate-900 mb-4">Resume Sections</h3>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                        {Object.entries(result.sectionAnalysis).map(([key, present]) => (
-                          <div
-                            key={key}
-                            className={`flex items-center gap-2 p-2.5 rounded-lg border ${
-                              present
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                : 'bg-red-50 border-red-200 text-red-800'
-                            }`}
-                          >
-                            {present ? (
-                              <HiOutlineCheckCircle className="w-5 h-5 text-emerald-600 flex-shrink-0" />
-                            ) : (
-                              <HiOutlineXCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
-                            )}
-                            <span className="text-xs font-semibold">{formatSectionLabel(key)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Matched Keywords */}
-                  {result.matchedKeywords?.length > 0 && (
-                    <div className="card">
-                      <h3 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-1.5">
-                        <HiOutlineCheckCircle className="w-5 h-5 text-emerald-600" />
-                        Matched Keywords ({result.matchedKeywords.length})
-                      </h3>
-                      <ExpandableChipList
-                        items={result.matchedKeywords}
-                        initialCount={24}
-                        chipClass="bg-emerald-100 text-emerald-800"
-                      />
-                    </div>
-                  )}
-
-                  {/* Missing Keywords Checklist */}
-                  {result.missingKeywords?.length > 0 && (
-                    <div className="card">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
-                          <HiOutlineExclamation className="w-5 h-5 text-red-600" />
-                          Missing Keywords ({result.missingKeywords.length})
-                        </h3>
-                        {checkedKeywords.size > 0 && (
-                          <span className="text-xs font-semibold text-emerald-700">
-                            {checkedKeywords.size} checked off
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500 mb-3">
-                        Click keywords to check them off as you add them to your resume.
+                    {result.aiAnalysis.overallAssessment && (
+                      <p className="text-sm text-ink-2 p-4 rounded-xl bg-surface-2/70 border border-subtle leading-relaxed">
+                        {result.aiAnalysis.overallAssessment}
                       </p>
-                      <ExpandableChipList
-                        items={result.missingKeywords}
-                        initialCount={20}
-                        chipClass="bg-red-50 text-red-800 border-red-200 hover:bg-red-100"
-                        interactiveSet={checkedKeywords}
-                        onToggleItem={toggleKeywordCheck}
-                      />
-                    </div>
-                  )}
+                    )}
 
-                  {/* Action Verbs */}
-                  <div className="card">
-                    <h3 className="text-base font-bold text-slate-900 mb-3">Action Verbs</h3>
                     <div className="grid sm:grid-cols-2 gap-4">
-                      <div>
-                        <p className="text-xs font-semibold text-emerald-700 mb-2">
-                          Used ({result.actionVerbsUsed?.length || 0})
-                        </p>
-                        <ExpandableChipList
-                          items={result.actionVerbsUsed}
-                          initialCount={10}
-                          chipClass="bg-emerald-50 text-emerald-800"
-                          emptyText="No strong action verbs detected yet."
-                        />
-                      </div>
-                      <div>
-                        <p className="text-xs font-semibold text-orange-700 mb-2">
-                          Suggested ({result.actionVerbsMissing?.length || 0})
-                        </p>
-                        <ExpandableChipList
-                          items={result.actionVerbsMissing}
-                          initialCount={8}
-                          chipClass="bg-orange-50 text-orange-800"
-                          emptyText="Great variety of action verbs!"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Suggestions */}
-                  {result.suggestions?.length > 0 && (
-                    <div className="card border-primary-200 bg-primary-50/40">
-                      <h3 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-1.5">
-                        <HiOutlineLightBulb className="w-5 h-5 text-primary-600" />
-                        Improvement Suggestions
-                      </h3>
-                      <ul className="space-y-2.5">
-                        {result.suggestions.map((s, idx) => (
-                          <li key={idx} className="flex items-start gap-2.5">
-                            <span className="w-5 h-5 bg-primary-600 text-white rounded-full flex items-center justify-center flex-shrink-0 text-[11px] font-bold mt-0.5">
-                              {idx + 1}
-                            </span>
-                            <span className="text-sm text-slate-700">{s}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* AI Deep Analysis */}
-                  {result.aiAnalysis && (
-                    <div className="card space-y-4">
-                      <h3 className="text-base font-bold text-slate-900">Deep Analysis</h3>
-                      {result.aiAnalysis.overallAssessment && (
-                        <p className="text-sm text-slate-700 p-3.5 bg-slate-50 rounded-lg leading-relaxed">
-                          {result.aiAnalysis.overallAssessment}
-                        </p>
-                      )}
-                      <div className="grid sm:grid-cols-2 gap-4">
-                        {result.aiAnalysis.strongPoints?.length > 0 && (
-                          <div className="p-3 bg-emerald-50/60 rounded-lg border border-emerald-100">
-                            <p className="text-xs font-bold uppercase tracking-wide text-emerald-800 mb-1.5">
-                              Strong Points
-                            </p>
-                            <ul className="list-disc list-inside text-xs text-slate-700 space-y-1">
-                              {result.aiAnalysis.strongPoints.map((p, i) => (
-                                <li key={i}>{p}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        {result.aiAnalysis.weakPoints?.length > 0 && (
-                          <div className="p-3 bg-red-50/60 rounded-lg border border-red-100">
-                            <p className="text-xs font-bold uppercase tracking-wide text-red-800 mb-1.5">
-                              Areas to Improve
-                            </p>
-                            <ul className="list-disc list-inside text-xs text-slate-700 space-y-1">
-                              {result.aiAnalysis.weakPoints.map((p, i) => (
-                                <li key={i}>{p}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                      {result.aiAnalysis.phrasingImprovements?.length > 0 && (
-                        <div>
-                          <p className="text-xs font-bold uppercase tracking-wide text-primary-700 mb-2">
-                            Phrasing Improvements
+                      {result.aiAnalysis.strongPoints?.length > 0 && (
+                        <div className="p-4 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 space-y-2">
+                          <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                            Strong Points
                           </p>
-                          <div className="space-y-2">
-                            {result.aiAnalysis.phrasingImprovements.map((item, i) => (
-                              <div key={i} className="p-3 bg-slate-50 rounded-lg border border-slate-200/70 space-y-1">
-                                <p className="text-xs text-red-700 line-through">{item.original}</p>
-                                <p className="text-xs text-emerald-800 font-medium">{item.improved}</p>
-                              </div>
+                          <ul className="space-y-1.5 text-xs text-ink-2 list-disc list-inside leading-relaxed">
+                            {result.aiAnalysis.strongPoints.map((p, i) => (
+                              <li key={i}>{p}</li>
                             ))}
-                          </div>
+                          </ul>
                         </div>
                       )}
-                      {result.aiAnalysis.industryInsights && (
-                        <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg">
-                          <p className="text-xs font-bold uppercase tracking-wide text-blue-800 mb-1">
-                            Industry Insight
+                      {result.aiAnalysis.weakPoints?.length > 0 && (
+                        <div className="p-4 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 space-y-2">
+                          <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                            Areas to Improve
                           </p>
-                          <p className="text-sm text-blue-900">{result.aiAnalysis.industryInsights}</p>
+                          <ul className="space-y-1.5 text-xs text-ink-2 list-disc list-inside leading-relaxed">
+                            {result.aiAnalysis.weakPoints.map((p, i) => (
+                              <li key={i}>{p}</li>
+                            ))}
+                          </ul>
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
-              )}
 
-              {/* Tab: AI Enhancer */}
-              {activeTab === 'enhance' && (
+                    {result.aiAnalysis.phrasingImprovements?.length > 0 && (
+                      <div className="space-y-2.5">
+                        <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-brand">
+                          Phrasing Improvements
+                        </p>
+                        <div className="space-y-2">
+                          {result.aiAnalysis.phrasingImprovements.map((item, i) => (
+                            <div
+                              key={i}
+                              className="p-3.5 rounded-xl bg-surface-2/60 border border-subtle space-y-1.5"
+                            >
+                              <p className="text-xs text-rose-700 dark:text-rose-300 line-through">
+                                {item.original}
+                              </p>
+                              <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                                {item.improved}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {result.aiAnalysis.industryInsights && (
+                      <div className="p-4 rounded-xl bg-sky-500/[0.08] border border-sky-500/25">
+                        <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 mb-1">
+                          Industry Insight
+                        </p>
+                        <p className="text-sm text-ink-2 leading-relaxed">
+                          {result.aiAnalysis.industryInsights}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </motion.div>
+            )}
+
+            {activeTab === 'enhance' && (
+              <motion.div
+                key="tab-enhance"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+              >
                 <ResumeEnhancerPanel
                   improvedResume={improvedResume}
                   improving={improvingResume}
                   onGenerate={handleImproveResume}
                 />
-              )}
+              </motion.div>
+            )}
 
-              {/* Tab: Re-Score */}
-              {activeTab === 'rescore' && analysisId && (
+            {activeTab === 'rescore' && analysisId && (
+              <motion.div
+                key="tab-rescore"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+              >
                 <ResumeRescorePanel
                   analysisId={analysisId}
                   initialText={result.resumeText || ''}
                   originalScore={result.atsScore}
+                  originalBreakdown={originalBreakdownMap}
                 />
-              )}
+              </motion.div>
+            )}
 
-              {/* Tab: Cover Letter */}
-              {activeTab === 'cover-letter' && analysisId && (
+            {activeTab === 'cover-letter' && analysisId && (
+              <motion.div
+                key="tab-cover-letter"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+              >
                 <CoverLetterPanel
                   analysisId={analysisId}
                   savedLetters={coverLetters}
-                  onLetterCreated={(letter) => setCoverLetters((prev) => [letter, ...prev].slice(0, 10))}
+                  onLetterCreated={(letter) =>
+                    setCoverLetters((prev) => [letter, ...prev].slice(0, 10))
+                  }
                 />
-              )}
-            </div>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-      </div>
+      )}
 
       <ResumeHistoryDrawer
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
         activeId={analysisId}
         onSelect={(id) => navigate(`/resume-analyzer/${id}`)}
+        onCountChange={setHistoryCount}
         onDeleted={(deletedId) => {
+          setHistoryCount((prev) => (typeof prev === 'number' ? Math.max(0, prev - 1) : prev));
           if (deletedId === analysisId) {
             setResult(null);
             setImprovedResume(null);
             setCoverLetters([]);
+            setShowUploadForm(false);
             navigate('/resume-analyzer', { replace: true });
           }
         }}
       />
-    </div>
+    </PageTransition>
   );
 }

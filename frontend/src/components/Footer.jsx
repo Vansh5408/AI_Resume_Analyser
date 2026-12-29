@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BrandMark from './BrandMark';
 
@@ -6,41 +7,116 @@ export default function Footer() {
   const { isAuthenticated } = useAuth();
 
   return (
-    <footer className="bg-slate-900 text-slate-300 py-10 mt-auto border-t border-slate-800">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-          <div className="space-y-2">
-            <Link to="/" className="flex items-center gap-2.5">
-              <BrandMark className="w-8 h-8" />
-              <span className="text-white font-semibold text-base">AI CareerForge</span>
+    <footer className="no-print mt-auto border-t border-subtle bg-surface/65 backdrop-blur-md">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-12">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
+          {/* Brand column */}
+          <div className="md:col-span-5 space-y-3">
+            <Link to="/" className="inline-flex items-center gap-2.5">
+              <BrandMark className="h-8 w-8" />
+              <span className="font-display text-base font-bold tracking-tight text-ink">
+                AI CareerForge
+              </span>
             </Link>
-            <p className="text-xs text-slate-400 max-w-md">
-              ATS resume analysis, cover letters, and mock interview practice powered by AI with automatic smart fallback scoring.
+            <p className="max-w-sm text-sm leading-relaxed text-ink-muted">
+              Precision ATS resume audits, tailored cover letter drafts, and voice-ready mock
+              interviews engineered to help candidates move from application to offer.
             </p>
+            <div className="inline-flex items-center gap-2 rounded-full border border-subtle bg-surface-2/80 px-3 py-1.5 text-xs text-ink-2">
+              <ShieldCheck className="h-3.5 w-3.5 text-teal" aria-hidden="true" />
+              Live AI + Automatic Smart Heuristic Fallback
+            </div>
           </div>
 
-          <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-            {isAuthenticated ? (
-              <>
-                <Link to="/dashboard" className="hover:text-white transition-colors">Dashboard</Link>
-                <Link to="/resume-analyzer" className="hover:text-white transition-colors">Resume Analyzer</Link>
-                <Link to="/interview" className="hover:text-white transition-colors">Interview</Link>
-                <Link to="/analytics" className="hover:text-white transition-colors">Analytics</Link>
-                <Link to="/profile" className="hover:text-white transition-colors">Profile</Link>
-              </>
-            ) : (
-              <>
-                <Link to="/" className="hover:text-white transition-colors">Home</Link>
-                <Link to="/login" className="hover:text-white transition-colors">Login</Link>
-                <Link to="/register" className="hover:text-white transition-colors">Get Started</Link>
-              </>
-            )}
+          {/* Product links */}
+          <div className="md:col-span-2 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-ink-muted">
+              Product
+            </h3>
+            <ul className="space-y-2 text-sm">
+              <li>
+                <a href="/#features" className="text-ink-2 hover:text-ink transition-colors">
+                  Features
+                </a>
+              </li>
+              <li>
+                <a href="/#workflow" className="text-ink-2 hover:text-ink transition-colors">
+                  Workflow
+                </a>
+              </li>
+              <li>
+                <a href="/#transparency" className="text-ink-2 hover:text-ink transition-colors">
+                  Scoring Engine
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          {/* Account / Workspace links */}
+          <div className="md:col-span-2 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-ink-muted">
+              {isAuthenticated ? 'Workspace' : 'Account'}
+            </h3>
+            <ul className="space-y-2 text-sm">
+              {isAuthenticated ? (
+                <>
+                  <li>
+                    <Link to="/dashboard" className="text-ink-2 hover:text-ink transition-colors">
+                      Dashboard
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/resume-analyzer"
+                      className="text-ink-2 hover:text-ink transition-colors"
+                    >
+                      Resume Studio
+                    </Link>
+                  </li>
+                  <li>
+                    <Link to="/interview" className="text-ink-2 hover:text-ink transition-colors">
+                      Interview Lab
+                    </Link>
+                  </li>
+                  <li>
+                    <Link to="/analytics" className="text-ink-2 hover:text-ink transition-colors">
+                      Analytics
+                    </Link>
+                  </li>
+                </>
+              ) : (
+                <>
+                  <li>
+                    <Link to="/login" className="text-ink-2 hover:text-ink transition-colors">
+                      Log in
+                    </Link>
+                  </li>
+                  <li>
+                    <Link to="/register" className="text-ink-2 hover:text-ink transition-colors">
+                      Create account
+                    </Link>
+                  </li>
+                </>
+              )}
+            </ul>
+          </div>
+
+          {/* Transparency note */}
+          <div className="md:col-span-3 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-ink-muted">
+              Transparency
+            </h3>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              Every generated result indicates whether it came from live OpenAI analysis or our
+              deterministic fallback engine. Always review tailored resumes and cover letters
+              before sending.
+            </p>
           </div>
         </div>
 
-        <div className="mt-6 pt-6 border-t border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-2 text-xs text-slate-400">
+        <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-subtle/80 pt-6 text-xs text-ink-muted">
           <p>&copy; {new Date().getFullYear()} AI CareerForge. All rights reserved.</p>
-          <p>Always review AI-generated resume and cover letter drafts before sending.</p>
+          <p className="font-mono text-[11px] opacity-80">Built for clarity, speed &amp; signal</p>
         </div>
       </div>
     </footer>

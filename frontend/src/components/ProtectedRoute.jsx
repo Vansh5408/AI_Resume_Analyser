@@ -1,5 +1,6 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import BrandMark from './BrandMark';
 import Spinner from './Spinner';
 
 export default function ProtectedRoute({ children }) {
@@ -8,9 +9,12 @@ export default function ProtectedRoute({ children }) {
 
   if (loading) {
     return (
-      <div className="min-h-[calc(100vh-140px)] flex flex-col items-center justify-center gap-3">
-        <Spinner size="lg" label="Checking session..." />
-        <p className="text-sm text-slate-500">Loading your workspace...</p>
+      <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-4 p-6">
+        <BrandMark className="h-11 w-11" glow />
+        <div className="flex items-center gap-2.5 text-sm text-ink-muted">
+          <Spinner size="sm" label="Checking session..." />
+          <span>Loading your workspace...</span>
+        </div>
       </div>
     );
   }

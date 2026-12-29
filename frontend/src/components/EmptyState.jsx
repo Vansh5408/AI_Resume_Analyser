@@ -1,17 +1,35 @@
+import { isValidElement } from 'react';
 import { Link } from 'react-router-dom';
 
-export default function EmptyState({ icon, title, description, actionLabel, actionTo, onAction }) {
+function renderIcon(icon) {
+  if (!icon) return null;
+  if (isValidElement(icon)) return icon;
+  const IconComp = icon;
+  return <IconComp className="h-6 w-6" aria-hidden="true" />;
+}
+
+export default function EmptyState({
+  icon,
+  title,
+  description,
+  actionLabel,
+  actionTo,
+  onAction,
+  className = '',
+}) {
   return (
-    <div className="text-center py-10 px-4">
+    <div className={`flex flex-col items-center justify-center px-4 py-10 text-center ${className}`}>
       {icon && (
-        <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-4">
-          {icon}
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-subtle bg-surface-2/80 text-ink-muted shadow-inner-top">
+          {renderIcon(icon)}
         </div>
       )}
-      <h3 className="text-base font-semibold text-slate-800 mb-1">{title}</h3>
-      {description && <p className="text-sm text-slate-500 max-w-sm mx-auto mb-5">{description}</p>}
+      <h3 className="font-display text-base font-semibold text-ink mb-1">{title}</h3>
+      {description && (
+        <p className="max-w-sm text-sm text-ink-muted leading-relaxed mb-5">{description}</p>
+      )}
       {actionLabel && actionTo && (
-        <Link to={actionTo} className="btn-primary inline-flex items-center gap-2 text-sm py-2 px-4">
+        <Link to={actionTo} className="btn-primary text-sm !py-2 !px-4">
           {actionLabel}
         </Link>
       )}
@@ -19,7 +37,7 @@ export default function EmptyState({ icon, title, description, actionLabel, acti
         <button
           type="button"
           onClick={onAction}
-          className="btn-primary inline-flex items-center gap-2 text-sm py-2 px-4"
+          className="btn-primary text-sm !py-2 !px-4"
         >
           {actionLabel}
         </button>

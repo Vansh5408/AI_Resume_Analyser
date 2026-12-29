@@ -1,36 +1,42 @@
-import { useState, useEffect } from 'react';
-import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ArrowRight, LayoutDashboard, LogOut, Menu, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { HiOutlineMenu, HiOutlineX } from 'react-icons/hi';
-import { FiLogOut, FiUser } from 'react-icons/fi';
 import BrandMark from './BrandMark';
+import ThemeToggle from './ThemeToggle';
 
-const NAV_LINKS = [
-  { to: '/dashboard', label: 'Dashboard' },
-  { to: '/resume-analyzer', label: 'Resume Analyzer' },
-  { to: '/interview', label: 'Interview' },
-  { to: '/analytics', label: 'Analytics' },
+const MARKETING_LINKS = [
+  { href: '/#features', label: 'Features' },
+  { href: '/#workflow', label: 'How It Works' },
+  { href: '/#transparency', label: 'AI Engine' },
 ];
 
 export default function Navbar() {
-  const { user, isAuthenticated, loading, logout } = useAuth();
-  const navigate = useNavigate();
+  const { isAuthenticated, loading, logout } = useAuth();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
 
-  // Close mobile menu on route change
   useEffect(() => {
     setMobileOpen(false);
   }, [pathname]);
 
-  // Close mobile menu on Escape
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 18);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
   useEffect(() => {
     if (!mobileOpen) return undefined;
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setMobileOpen(false);
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setMobileOpen(false);
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileOpen]);
 
   const handleLogout = async () => {
@@ -39,150 +45,154 @@ export default function Navbar() {
     navigate('/');
   };
 
-  const desktopLinkClass = ({ isActive }) =>
-    `text-sm font-medium transition-colors px-2.5 py-1.5 rounded-lg ${
-      isActive
-        ? 'text-primary-700 bg-primary-50'
-        : 'text-slate-600 hover:text-primary-700 hover:bg-slate-100'
-    }`;
-
-  const mobileLinkClass = ({ isActive }) =>
-    `block px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-      isActive
-        ? 'text-primary-700 bg-primary-50'
-        : 'text-slate-700 hover:text-primary-700 hover:bg-slate-100'
-    }`;
-
   return (
-    <nav
-      aria-label="Main navigation"
-      className="bg-white/90 backdrop-blur-md border-b border-slate-200 sticky top-0 z-50"
-    >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between h-16 items-center gap-4">
+    <header className="no-print sticky top-0 z-50 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
+      <nav
+        aria-label="Primary navigation"
+        className={`pointer-events-auto mx-auto max-w-6xl rounded-2xl transition-all duration-300 ${
+          scrolled
+            ? 'glass-strong shadow-glass border border-subtle/90 dark:border-white/10'
+            : 'glass border border-subtle/60 dark:border-white/[0.07]'
+        }`}
+      >
+        <div className="flex h-14 items-center justify-between gap-4 px-3.5 sm:px-5">
           {/* Logo */}
           <Link
-            to={isAuthenticated ? '/dashboard' : '/'}
-            className="flex items-center gap-2.5 flex-shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+            to="/"
+            className="flex items-center gap-2.5 shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
             aria-label="AI CareerForge Home"
           >
-            <BrandMark className="w-9 h-9" />
-            <span className="text-lg font-bold gradient-text hidden sm:block">AI CareerForge</span>
+            <BrandMark className="h-8 w-8" glow />
+            <span className="font-display text-[15px] font-bold tracking-tight text-ink">
+              AI <span className="gradient-text">CareerForge</span>
+            </span>
           </Link>
 
-          {/* Desktop Nav */}
+          {/* Center links */}
+          <div className="hidden md:flex items-center gap-1">
+            {MARKETING_LINKS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="rounded-lg px-3 py-1.5 text-sm font-medium text-ink-muted hover:text-ink hover:bg-surface-2/70 transition-colors"
+              >
+                {item.label}
+              </a>
+            ))}
+          </div>
+
+          {/* Right actions */}
           <div className="hidden md:flex items-center gap-2">
+            <ThemeToggle />
+
             {loading ? (
-              <div className="flex items-center gap-3" aria-hidden="true">
-                <div className="h-4 w-20 bg-slate-200 rounded animate-pulse" />
-                <div className="h-4 w-24 bg-slate-200 rounded animate-pulse" />
-                <div className="h-8 w-8 bg-slate-200 rounded-full animate-pulse" />
+              <div className="flex items-center gap-2" aria-hidden="true">
+                <div className="h-8 w-16 shimmer rounded-lg" />
+                <div className="h-9 w-28 shimmer rounded-xl" />
               </div>
             ) : isAuthenticated ? (
               <>
-                {NAV_LINKS.map((link) => (
-                  <NavLink key={link.to} to={link.to} className={desktopLinkClass}>
-                    {link.label}
-                  </NavLink>
-                ))}
-                <div className="flex items-center gap-2 ml-3 pl-3 border-l border-slate-200">
-                  <NavLink
-                    to="/profile"
-                    className={({ isActive }) =>
-                      `text-sm flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors max-w-[160px] ${
-                        isActive
-                          ? 'bg-primary-50 text-primary-700 font-medium'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`
-                    }
-                    title={user?.name || 'Profile'}
-                  >
-                    <FiUser className="w-4 h-4 flex-shrink-0" />
-                    <span className="truncate">{user?.name}</span>
-                  </NavLink>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
-                    title="Logout"
-                    aria-label="Logout"
-                  >
-                    <FiLogOut className="w-4 h-4" />
-                  </button>
-                </div>
+                <Link to="/dashboard" className="btn-primary !py-2 !px-4 text-xs sm:text-sm">
+                  <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+                  Workspace
+                </Link>
               </>
             ) : (
-              <div className="flex items-center gap-3">
-                <NavLink to="/login" className={desktopLinkClass}>
-                  Login
+              <>
+                <NavLink
+                  to="/login"
+                  className={({ isActive }) =>
+                    `btn-ghost !py-2 !px-3.5 text-sm ${
+                      isActive ? 'text-brand bg-brand-50 dark:bg-brand-500/15' : ''
+                    }`
+                  }
+                >
+                  Log in
                 </NavLink>
-                <Link to="/register" className="btn-primary text-sm !py-2 !px-4">
+                <Link to="/register" className="btn-primary !py-2 !px-4 text-sm">
                   Get Started
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Link>
-              </div>
+              </>
             )}
           </div>
 
-          {/* Mobile toggle */}
-          <button
-            type="button"
-            className="md:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-            onClick={() => setMobileOpen((prev) => !prev)}
-            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
-            aria-expanded={mobileOpen}
-            aria-controls="mobile-menu"
-          >
-            {mobileOpen ? <HiOutlineX className="w-6 h-6" /> : <HiOutlineMenu className="w-6 h-6" />}
-          </button>
+          {/* Mobile controls */}
+          <div className="flex md:hidden items-center gap-2">
+            <ThemeToggle />
+            <button
+              type="button"
+              onClick={() => setMobileOpen((prev) => !prev)}
+              aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={mobileOpen}
+              aria-controls="public-mobile-menu"
+              className="rounded-xl border border-subtle bg-surface-2/80 p-2 text-ink-2 hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
+            >
+              {mobileOpen ? (
+                <X className="h-[18px] w-[18px]" aria-hidden="true" />
+              ) : (
+                <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </div>
-      </div>
 
-      {/* Mobile Menu */}
-      {mobileOpen && (
-        <div
-          id="mobile-menu"
-          className="md:hidden bg-white border-t border-slate-200 py-3 px-4 space-y-1 animate-fade-in shadow-lg"
-        >
-          {loading ? (
-            <div className="py-3 text-sm text-slate-400">Loading menu...</div>
-          ) : isAuthenticated ? (
-            <>
-              <div className="px-3 py-2 mb-1 border-b border-slate-100 flex items-center gap-2 text-sm text-slate-700 font-medium">
-                <FiUser className="w-4 h-4 text-primary-600 flex-shrink-0" />
-                <span className="truncate">{user?.name}</span>
+        {/* Mobile menu */}
+        <AnimatePresence>
+          {mobileOpen && (
+            <motion.div
+              id="public-mobile-menu"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="overflow-hidden border-t border-subtle/80 md:hidden"
+            >
+              <div className="space-y-1 p-3">
+                {MARKETING_LINKS.map((item) => (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
+                  >
+                    {item.label}
+                  </a>
+                ))}
+
+                <div className="my-2 border-t border-subtle/70 pt-2 flex flex-col gap-2">
+                  {isAuthenticated ? (
+                    <>
+                      <Link to="/dashboard" className="btn-primary w-full text-sm">
+                        <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+                        Open Workspace
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="btn-ghost w-full text-sm text-rose-600 dark:text-rose-400"
+                      >
+                        <LogOut className="h-4 w-4" aria-hidden="true" />
+                        Sign Out
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <Link to="/login" className="btn-secondary w-full text-sm">
+                        Log in
+                      </Link>
+                      <Link to="/register" className="btn-primary w-full text-sm">
+                        Get Started Free
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </Link>
+                    </>
+                  )}
+                </div>
               </div>
-              {NAV_LINKS.map((link) => (
-                <NavLink key={link.to} to={link.to} className={mobileLinkClass}>
-                  {link.label}
-                </NavLink>
-              ))}
-              <NavLink to="/profile" className={mobileLinkClass}>
-                Profile &amp; Settings
-              </NavLink>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium text-red-600 hover:bg-red-50 flex items-center gap-2 mt-1"
-              >
-                <FiLogOut className="w-4 h-4" />
-                Logout
-              </button>
-            </>
-          ) : (
-            <>
-              <NavLink to="/login" className={mobileLinkClass}>
-                Login
-              </NavLink>
-              <NavLink
-                to="/register"
-                className="block px-3 py-2.5 rounded-lg text-sm font-semibold text-primary-700 bg-primary-50"
-              >
-                Get Started
-              </NavLink>
-            </>
+            </motion.div>
           )}
-        </div>
-      )}
-    </nav>
+        </AnimatePresence>
+      </nav>
+    </header>
   );
 }
