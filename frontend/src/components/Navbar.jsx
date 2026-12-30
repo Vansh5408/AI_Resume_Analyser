@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, LayoutDashboard, LogOut, Menu, X } from 'lucide-react';
@@ -12,16 +12,31 @@ const MARKETING_LINKS = [
   { id: 'transparency', to: '/#transparency', label: 'AI Engine' },
 ];
 
+const SECTION_IDS = new Set(MARKETING_LINKS.map((item) => item.id));
+const SCROLL_SPY_OFFSET = 180;
+const NAV_LOCK_MS = 1200;
+
 export default function Navbar() {
   const { isAuthenticated, loading, logout } = useAuth();
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [activeSection, setActiveSection] = useState('');
+  const lockUntilRef = useRef(0);
+  const mobileScrollTimerRef = useRef(null);
 
   useEffect(() => {
     setMobileOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    return () => {
+      if (mobileScrollTimerRef.current !== null) {
+        window.clearTimeout(mobileScrollTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 18);
@@ -29,6 +44,96 @@ export default function Navbar() {
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
+
+  useEffect(() => {
+    if (pathname !== '/') {
+      setActiveSection('');
+      lockUntilRef.current = 0;
+      return undefined;
+    }
+
+    const initialHashId = hash ? hash.slice(1) : '';
+    if (SECTION_IDS.has(initialHashId)) {
+      setActiveSection(initialHashId);
+      lockUntilRef.current = Date.now() + NAV_LOCK_MS;
+    }
+
+    let rafId = null;
+
+    const syncSectionFromScroll = () => {
+      rafId = null;
+      if (window.location.pathname !== '/') return;
+      if (Date.now() < lockUntilRef.current) return;
+
+      let current = '';
+      if (window.scrollY >= 80) {
+        for (const item of MARKETING_LINKS) {
+          const el = document.getElementById(item.id);
+          if (el && el.getBoundingClientRect().top <= SCROLL_SPY_OFFSET) {
+            current = item.id;
+          }
+        }
+      }
+
+      setActiveSection((prev) => (prev === current ? prev : current));
+      const nextHash = current ? `#${current}` : '';
+      if (window.location.hash !== nextHash) {
+        const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
+        window.history.replaceState(null, '', nextUrl);
+      }
+    };
+
+    const scheduleSync = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(syncSectionFromScroll);
+      }
+    };
+
+    const unlockSpy = () => {
+      if (Date.now() < lockUntilRef.current) {
+        lockUntilRef.current = 0;
+        scheduleSync();
+      }
+    };
+
+    const onKeyScroll = (event) => {
+      if (
+        ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)
+      ) {
+        unlockSpy();
+      }
+    };
+
+    // Only sync immediately when there is no target hash pending ScrollToTop
+    if (!SECTION_IDS.has(initialHashId)) {
+      scheduleSync();
+    }
+
+    const onSectionNav = (event) => {
+      const id = event?.detail;
+      if (SECTION_IDS.has(id)) {
+        setActiveSection(id);
+        lockUntilRef.current = Date.now() + NAV_LOCK_MS;
+      }
+    };
+
+    window.addEventListener('scroll', scheduleSync, { passive: true });
+    window.addEventListener('resize', scheduleSync, { passive: true });
+    window.addEventListener('wheel', unlockSpy, { passive: true });
+    window.addEventListener('touchstart', unlockSpy, { passive: true });
+    window.addEventListener('keydown', onKeyScroll);
+    window.addEventListener('careerforge:section-nav', onSectionNav);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', scheduleSync);
+      window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('wheel', unlockSpy);
+      window.removeEventListener('touchstart', unlockSpy);
+      window.removeEventListener('keydown', onKeyScroll);
+      window.removeEventListener('careerforge:section-nav', onSectionNav);
+    };
+  }, [pathname, hash]);
 
   useEffect(() => {
     if (!mobileOpen) return undefined;
@@ -51,13 +156,23 @@ export default function Navbar() {
       return;
     }
     event.preventDefault();
+    setActiveSection(item.id);
+    lockUntilRef.current = Date.now() + NAV_LOCK_MS;
+    const nextUrl = `${window.location.pathname}${window.location.search}#${item.id}`;
+    window.history.replaceState(null, '', nextUrl);
     const scrollToTarget = () => {
       document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
-    navigate(item.to, { replace: true });
+    if (mobileScrollTimerRef.current !== null) {
+      window.clearTimeout(mobileScrollTimerRef.current);
+      mobileScrollTimerRef.current = null;
+    }
     if (fromMobile) {
       setMobileOpen(false);
-      window.setTimeout(scrollToTarget, 220);
+      mobileScrollTimerRef.current = window.setTimeout(() => {
+        mobileScrollTimerRef.current = null;
+        scrollToTarget();
+      }, 220);
     } else {
       scrollToTarget();
     }
@@ -88,16 +203,24 @@ export default function Navbar() {
 
           {/* Center links */}
           <div className="hidden md:flex items-center gap-1">
-            {MARKETING_LINKS.map((item) => (
-              <Link
-                key={item.to}
-                to={item.to}
-                onClick={(event) => handleSectionClick(event, item)}
-                className="rounded-lg px-3 py-1.5 text-sm font-medium text-ink-muted hover:text-ink hover:bg-surface-2/70 transition-colors"
-              >
-                {item.label}
-              </Link>
-            ))}
+            {MARKETING_LINKS.map((item) => {
+              const isActive = pathname === '/' && activeSection === item.id;
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  onClick={(event) => handleSectionClick(event, item)}
+                  aria-current={isActive ? 'location' : undefined}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                    isActive
+                      ? 'text-brand bg-brand-50 dark:bg-brand-500/15'
+                      : 'text-ink-muted hover:text-ink hover:bg-surface-2/70'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
           </div>
 
           {/* Right actions */}
@@ -168,16 +291,24 @@ export default function Navbar() {
               className="overflow-hidden border-t border-subtle/80 md:hidden"
             >
               <div className="space-y-1 p-3">
-                {MARKETING_LINKS.map((item) => (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    onClick={(event) => handleSectionClick(event, item, true)}
-                    className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
-                  >
-                    {item.label}
-                  </Link>
-                ))}
+                {MARKETING_LINKS.map((item) => {
+                  const isActive = pathname === '/' && activeSection === item.id;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      onClick={(event) => handleSectionClick(event, item, true)}
+                      aria-current={isActive ? 'location' : undefined}
+                      className={`block rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+                        isActive
+                          ? 'text-brand bg-brand-50 dark:bg-brand-500/15'
+                          : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+                      }`}
+                    >
+                      {item.label}
+                    </Link>
+                  );
+                })}
 
                 <div className="my-2 border-t border-subtle/70 pt-2 flex flex-col gap-2">
                   {isAuthenticated ? (

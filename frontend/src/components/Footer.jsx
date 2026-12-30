@@ -1,4 +1,4 @@
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BrandMark from './BrandMark';
@@ -6,12 +6,13 @@ import BrandMark from './BrandMark';
 export default function Footer() {
   const { isAuthenticated } = useAuth();
   const { pathname } = useLocation();
-  const navigate = useNavigate();
 
   const handleSectionClick = (event, id) => {
     if (pathname !== '/') return;
     event.preventDefault();
-    navigate(`/#${id}`, { replace: true });
+    const nextUrl = `${window.location.pathname}${window.location.search}#${id}`;
+    window.history.replaceState(null, '', nextUrl);
+    window.dispatchEvent(new CustomEvent('careerforge:section-nav', { detail: id }));
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
