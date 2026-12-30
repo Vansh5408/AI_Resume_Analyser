@@ -248,6 +248,16 @@ function createApp() {
     next();
   });
 
+  // Root liveness/info endpoint (Express handles HEAD / automatically; exempt from /api rate limits & body parsing)
+  app.get('/', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      status: 'ok',
+      service: 'AI CareerForge API',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   // Health check — intentionally exempt from rate limiting and body parsing (minimal payload)
   app.get('/api/health', (_req, res) => {
     const healthy = getDbStatus() === 'connected';

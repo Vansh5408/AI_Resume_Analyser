@@ -30,6 +30,21 @@ describe('security headers, CORS, health, payload limits & error redaction', () 
     await dropAndDisconnectTestDb(mongoose);
   });
 
+  it('returns 200 JSON on GET / and 200 empty body on HEAD / for Render root probes', async () => {
+    const getRes = await fetch(`${srv.baseUrl}/`);
+    assert.equal(getRes.status, 200);
+    assert.match(getRes.headers.get('content-type') || '', /application\/json/);
+    assert.equal(getRes.headers.get('cache-control'), 'no-store');
+    const getBody = await getRes.json();
+    assert.equal(getBody.status, 'ok');
+    assert.equal(getBody.service, 'AI CareerForge API');
+    assert.ok(getBody.timestamp);
+
+    const headRes = await fetch(`${srv.baseUrl}/`, { method: 'HEAD' });
+    assert.equal(headRes.status, 200);
+    assert.equal(await headRes.text(), '');
+  });
+
   it('returns minimal payload on /api/health with security headers', async () => {
     const res = await fetch(`${srv.baseUrl}/api/health`);
     assert.equal(res.status, 200);
