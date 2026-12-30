@@ -20,9 +20,10 @@ dotenv.config({ path: path.resolve(__dirname, '.env') });
 
 function resolveTrustProxy() {
   const isProd = process.env.NODE_ENV === 'production';
+  const isRender = process.env.RENDER === 'true';
   const raw = process.env.TRUST_PROXY;
   if (raw === undefined || raw.trim() === '') {
-    return isProd ? 1 : false;
+    return isProd || isRender ? 1 : false;
   }
   const normalized = raw.trim().toLowerCase();
   if (normalized === 'true') {
@@ -139,6 +140,12 @@ function validateEnv() {
   }
 
   resolveTrustProxy();
+
+  if (process.env.RENDER === 'true' && !isProd) {
+    console.warn(
+      'SECURITY WARNING: Running on Render with NODE_ENV != "production". Set NODE_ENV=production in the Render dashboard to enforce strict CORS, TLS, JWT, and error-logging guards.'
+    );
+  }
 
   const secret = process.env.JWT_SECRET.trim();
   if (secret.length < 32 || /change-this/i.test(secret)) {
@@ -521,4 +528,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createApp, validateEnv, startServer };
+module.exports = { createApp, validateEnv, startServer, resolveTrustProxy };

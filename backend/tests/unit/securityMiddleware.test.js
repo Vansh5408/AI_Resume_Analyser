@@ -4,7 +4,7 @@ const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { redactSecretPatterns, rejectDangerousKeys } = require('../../middleware/security');
 const { parseJwtExpiresIn } = require('../../middleware/auth');
-const { validateEnv } = require('../../server');
+const { validateEnv, resolveTrustProxy } = require('../../server');
 const { connectDB } = require('../../config/db');
 
 function runMiddleware(mw, req) {
@@ -139,6 +139,19 @@ describe('security middleware, env, jwt config & db TLS guards', () => {
     }
     process.env.DAILY_AI_LIMIT = '0';
     assert.doesNotThrow(() => validateEnv());
+  });
+
+  it('defaults TRUST_PROXY to 1 on Render even if NODE_ENV is not production', () => {
+    delete process.env.TRUST_PROXY;
+    process.env.NODE_ENV = 'development';
+    delete process.env.RENDER;
+    assert.equal(resolveTrustProxy(), false);
+
+    process.env.RENDER = 'true';
+    assert.equal(resolveTrustProxy(), 1);
+
+    process.env.TRUST_PROXY = 'false';
+    assert.equal(resolveTrustProxy(), false);
   });
 
   it('enforces TLS on remote MongoDB URIs in production (and allows multi-host IPv6 loopback)', async () => {
