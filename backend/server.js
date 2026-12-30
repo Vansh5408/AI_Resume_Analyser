@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
@@ -14,8 +15,8 @@ const {
 const { isAiConfigured } = require('./utils/openai');
 const { AppError } = require('./utils/constants');
 
-// Load env vars before validating config or mounting routes
-dotenv.config();
+// Load backend/.env when present (never overrides platform env vars such as Render's)
+dotenv.config({ path: path.resolve(__dirname, '.env') });
 
 function resolveTrustProxy() {
   const isProd = process.env.NODE_ENV === 'production';

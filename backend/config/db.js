@@ -45,6 +45,11 @@ const connectDB = async () => {
   }
 
   const trimmed = uri.trim();
+  if (/^["'].*["']$/.test(trimmed)) {
+    throw new Error(
+      'MONGODB_URI must not be wrapped in quotes. Paste the raw mongodb+srv:// or mongodb:// URI.'
+    );
+  }
   if (!/^mongodb(\+srv)?:\/\//i.test(trimmed)) {
     throw new Error('MONGODB_URI must start with mongodb:// or mongodb+srv://');
   }
@@ -63,7 +68,9 @@ const connectDB = async () => {
   } catch {
     // Multi-host mongodb:// replica-set URIs may fail WHATWG URL parsing.
     if (isSrv) {
-      throw new Error('MONGODB_URI is not a valid mongodb+srv:// URL');
+      throw new Error(
+        'MONGODB_URI is not a valid mongodb+srv:// URL (URL-encode special characters in the password).'
+      );
     }
     const withoutScheme = trimmed.slice('mongodb://'.length);
     const queryIdx = withoutScheme.indexOf('?');
@@ -97,6 +104,11 @@ const connectDB = async () => {
     const tlsDisabled = /(?:^|[?&])(?:tls|ssl)=false(?:&|$)/i.test(queryPart);
     const tlsEnabled = isSrv || /(?:^|[?&])(?:tls|ssl)=true(?:&|$)/i.test(queryPart);
 
+    if (allLocal && process.env.RENDER === 'true') {
+      throw new Error(
+        'MONGODB_URI points to localhost, which is unavailable on Render. Set your MongoDB Atlas mongodb+srv:// connection string.'
+      );
+    }
     if (!allLocal && (tlsDisabled || !tlsEnabled)) {
       throw new Error(
         'MONGODB_URI must enforce TLS in production (use mongodb+srv:// or append tls=true).'

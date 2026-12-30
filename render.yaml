@@ -1,6 +1,10 @@
 # Render Blueprint for AI CareerForge Backend API
 # Docs: https://render.com/docs/blueprint-spec
-# Deploy the frontend separately on Vercel (Root Directory: frontend, SPA rewrites via frontend/vercel.json).
+# Existing live service: https://ai-resume-analyser-3ti8.onrender.com
+# Deploy the frontend separately on Vercel (Root Directory: frontend, Production Branch: main,
+# Production URL: https://ai-resume-analyser-phi.vercel.app, SPA rewrites/CSP via frontend/vercel.json).
+# Keep connect-src in frontend/vercel.json matched to the live backend origin, and set FRONTEND_URL
+# on Render to the exact https:// frontend origin(s) with no trailing slash.
 
 services:
   - type: web

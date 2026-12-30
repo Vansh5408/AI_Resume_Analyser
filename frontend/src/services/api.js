@@ -97,7 +97,7 @@ function isAllowedAuthTarget(requestUrl, baseUrl) {
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 20000,
+  timeout: 60000,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -136,7 +136,7 @@ api.interceptors.response.use(
 
 export function getApiErrorMessage(err, fallback = 'Something went wrong. Please try again.') {
   if (err?.code === 'ECONNABORTED') {
-    return 'Request timed out. The server may be busy — please try again.';
+    return 'Request timed out. The server may be waking up or busy — please try again.';
   }
   if (!err?.response) {
     return 'Unable to reach the server. Check your connection and try again.';

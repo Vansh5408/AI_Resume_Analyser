@@ -152,6 +152,14 @@ describe('security middleware, env, jwt config & db TLS guards', () => {
     process.env.MONGODB_URI = 'mongodb+srv://user:pass@cluster.example.net/app?tls=false';
     await assert.rejects(() => connectDB(), /TLS/i);
 
+    process.env.MONGODB_URI = '"mongodb+srv://user:pass@cluster.example.net/app"';
+    await assert.rejects(() => connectDB(), /quotes/i);
+
+    process.env.RENDER = 'true';
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/app';
+    await assert.rejects(() => connectDB(), /Render/i);
+    delete process.env.RENDER;
+
     process.env.MONGODB_URI = 'mongodb://[::1]:27017,[::1]:27018/app?serverSelectionTimeoutMS=250';
     await assert.rejects(
       () => connectDB(),

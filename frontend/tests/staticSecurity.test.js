@@ -55,6 +55,8 @@ describe('frontend static security & regression checks', () => {
 
     const csp = map.get('content-security-policy') || '';
     assert.match(csp, /script-src 'self'(?!\s*'unsafe-inline')/);
+    assert.match(csp, /connect-src 'self' https:\/\/ai-resume-analyser-3ti8\.onrender\.com(?:;|$)/);
+    assert.equal(csp.includes('ai-careerforge-api.onrender.com'), false);
     assert.match(csp, /object-src 'none'/);
     assert.match(csp, /frame-ancestors 'none'/);
     assert.equal(map.get('x-content-type-options'), 'nosniff');
