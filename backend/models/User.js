@@ -55,6 +55,20 @@ const userSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    toJSON: {
+      transform(_doc, ret) {
+        delete ret.password;
+        delete ret.tokenVersion;
+        return ret;
+      },
+    },
+    toObject: {
+      transform(_doc, ret) {
+        delete ret.password;
+        delete ret.tokenVersion;
+        return ret;
+      },
+    },
   }
 );
 
@@ -66,6 +80,7 @@ userSchema.pre('save', async function hashPassword() {
 });
 
 userSchema.methods.comparePassword = async function comparePassword(candidatePassword) {
+  if (!this.password || typeof candidatePassword !== 'string') return false;
   return bcrypt.compare(candidatePassword, this.password);
 };
 

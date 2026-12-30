@@ -1,4 +1,4 @@
-const { rateLimit } = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -32,7 +32,7 @@ const aiLimiter = rateLimit({
     if (req.user && req.user._id) {
       return `user:${req.user._id.toString()}`;
     }
-    return 'anonymous';
+    return ipKeyGenerator(req.ip);
   },
   message: {
     success: false,

@@ -14,6 +14,33 @@ const {
   buildOverallFeedback,
 } = require('../utils/constants');
 
+const ANSWERED_COUNT_EXPR = {
+  $size: {
+    $filter: {
+      input: { $cond: [{ $isArray: '$questions' }, '$questions', []] },
+      as: 'q',
+      cond: {
+        $gt: [
+          {
+            $strLenCP: {
+              $trim: {
+                input: {
+                  $cond: [
+                    { $eq: [{ $type: '$$q.answer' }, 'string'] },
+                    '$$q.answer',
+                    '',
+                  ],
+                },
+              },
+            },
+          },
+          0,
+        ],
+      },
+    },
+  },
+};
+
 function serializeInterview(doc) {
   const id = doc._id.toString();
   const questions = (doc.questions || []).map((q) => {
@@ -33,6 +60,8 @@ function serializeInterview(doc) {
       improvementTips: q.improvementTips || [],
       sampleAnswer: q.sampleAnswer || '',
       timeSpent: q.timeSpent ?? 0,
+      aiPowered: Boolean(q.aiPowered),
+      usedFallback: Boolean(q.usedFallback),
       evaluation: {
         accuracy: q.evaluation?.accuracy ?? 0,
         clarity: q.evaluation?.clarity ?? 0,
@@ -131,7 +160,12 @@ exports.startInterview = async (req, res, next) => {
       });
     }
 
-    const parsedCount = Number(questionCount);
+    let parsedCount = NaN;
+    if (typeof questionCount === 'number' && Number.isFinite(questionCount)) {
+      parsedCount = questionCount;
+    } else if (typeof questionCount === 'string' && /^\d+$/.test(questionCount)) {
+      parsedCount = Number.parseInt(questionCount, 10);
+    }
     if (!Number.isInteger(parsedCount) || parsedCount < 3 || parsedCount > 8) {
       return res.status(400).json({
         success: false,
@@ -194,9 +228,38 @@ exports.startInterview = async (req, res, next) => {
       console.warn('AI question generation unavailable (using curated fallback):', aiError.message);
     }
 
-    if (!questions || questions.length === 0) {
+    const validAiQuestions = Array.isArray(questions)
+      ? questions.filter((q) => q && typeof q.question === 'string' && q.question.trim().length > 0)
+      : [];
+
+    if (validAiQuestions.length === 0) {
+      aiPowered = false;
       usedFallback = true;
       questions = getFallbackQuestions(role, experienceLevel, parsedCount, focus, resumeContext);
+    } else if (validAiQuestions.length < parsedCount) {
+      aiPowered = true;
+      usedFallback = true;
+      const fallbackPool = getFallbackQuestions(
+        role,
+        experienceLevel,
+        parsedCount + validAiQuestions.length,
+        focus,
+        resumeContext
+      );
+      const seen = new Set(validAiQuestions.map((q) => q.question.trim().toLowerCase()));
+      const padded = [...validAiQuestions];
+      for (const candidate of fallbackPool) {
+        if (padded.length >= parsedCount) break;
+        const key = candidate.question.trim().toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          padded.push(candidate);
+        }
+      }
+      questions = padded.slice(0, parsedCount);
+    } else {
+      aiPowered = true;
+      questions = validAiQuestions.slice(0, parsedCount);
     }
 
     const interview = await Interview.create({
@@ -207,10 +270,14 @@ exports.startInterview = async (req, res, next) => {
       focus,
       resumeAnalysisId: linkedAnalysisId,
       questions: questions.map((q) => ({
-        question: q.question,
+        question: q.question.trim().slice(0, 2000),
         type: q.type || 'technical',
         difficulty: q.difficulty || 'medium',
-        expectedTopics: q.expectedTopics || [],
+        expectedTopics: Array.isArray(q.expectedTopics)
+          ? q.expectedTopics
+              .filter((t) => typeof t === 'string' && t.trim().length > 0)
+              .map((t) => t.trim().slice(0, 80))
+          : [],
         timeLimit: q.timeLimit || 180,
       })),
       status: 'in-progress',
@@ -280,7 +347,16 @@ exports.evaluateInterviewAnswer = async (req, res, next) => {
       });
     }
 
-    const safeTimeSpent = Math.round(clampNumber(Number(timeSpent), 0, 3600, 0));
+    let parsedTimeSpent = 0;
+    if (typeof timeSpent === 'number' && Number.isFinite(timeSpent)) {
+      parsedTimeSpent = timeSpent;
+    } else if (typeof timeSpent === 'string' && timeSpent.trim() !== '') {
+      const numeric = Number(timeSpent.trim());
+      if (Number.isFinite(numeric)) {
+        parsedTimeSpent = numeric;
+      }
+    }
+    const safeTimeSpent = Math.round(clampNumber(parsedTimeSpent, 0, 3600, 0));
 
     // Pre-check ownership, status, and whether this question was already submitted
     const interview = await Interview.findOne({
@@ -351,6 +427,28 @@ exports.evaluateInterviewAnswer = async (req, res, next) => {
     const improvementTips = Array.isArray(rawEval.improvementTips) ? rawEval.improvementTips.slice(0, 8) : [];
     const sampleAnswer = typeof rawEval.sampleAnswer === 'string' ? rawEval.sampleAnswer.slice(0, 3000) : '';
 
+    const questionUpdate = {
+      'questions.$.answer': trimmedAnswer,
+      'questions.$.timeSpent': safeTimeSpent,
+      'questions.$.score': score,
+      'questions.$.feedback': feedback,
+      'questions.$.idealAnswerPoints': idealAnswerPoints,
+      'questions.$.improvementTips': improvementTips,
+      'questions.$.sampleAnswer': sampleAnswer,
+      'questions.$.aiPowered': aiPowered,
+      'questions.$.usedFallback': usedFallback,
+      'questions.$.evaluation': {
+        accuracy,
+        clarity,
+        confidence,
+        completeness,
+        depth,
+      },
+    };
+    if (usedFallback) {
+      questionUpdate.usedFallback = true;
+    }
+
     // Atomic positional update prevents concurrent /evaluate calls from clobbering each other
     const updated = await Interview.findOneAndUpdate(
       {
@@ -365,22 +463,7 @@ exports.evaluateInterviewAnswer = async (req, res, next) => {
         },
       },
       {
-        $set: {
-          'questions.$.answer': trimmedAnswer,
-          'questions.$.timeSpent': safeTimeSpent,
-          'questions.$.score': score,
-          'questions.$.feedback': feedback,
-          'questions.$.idealAnswerPoints': idealAnswerPoints,
-          'questions.$.improvementTips': improvementTips,
-          'questions.$.sampleAnswer': sampleAnswer,
-          'questions.$.evaluation': {
-            accuracy,
-            clarity,
-            confidence,
-            completeness,
-            depth,
-          },
-        },
+        $set: questionUpdate,
       },
       { new: true }
     );
@@ -403,22 +486,41 @@ exports.evaluateInterviewAnswer = async (req, res, next) => {
 
     if (allAnswered) {
       const sumScore = updated.questions.reduce((sum, q) => sum + (q.score ?? 0), 0);
-      overallScore = Math.round((sumScore / totalQuestions) * 10);
+      const computedOverallScore = Math.round((sumScore / totalQuestions) * 10);
       const totalTimeTaken = updated.questions.reduce((sum, q) => sum + (q.timeSpent || 0), 0);
-      overallFeedback = buildOverallFeedback(overallScore);
+      const computedOverallFeedback = buildOverallFeedback(computedOverallScore);
 
-      await Interview.findOneAndUpdate(
+      const completedDoc = await Interview.findOneAndUpdate(
         { _id: interviewId, userId: req.user._id, status: 'in-progress' },
         {
           $set: {
             status: 'completed',
-            overallScore,
+            overallScore: computedOverallScore,
             totalTimeTaken,
-            overallFeedback,
+            overallFeedback: computedOverallFeedback,
           },
+        },
+        { new: true }
+      ).lean();
+
+      if (completedDoc) {
+        overallScore = completedDoc.overallScore ?? computedOverallScore;
+        overallFeedback = completedDoc.overallFeedback || computedOverallFeedback;
+        interviewCompleted = true;
+      } else {
+        const persisted = await Interview.findOne({
+          _id: interviewId,
+          userId: req.user._id,
+        })
+          .select('status overallScore overallFeedback totalTimeTaken')
+          .lean();
+
+        if (persisted?.status === 'completed') {
+          interviewCompleted = true;
+          overallScore = persisted.overallScore ?? 0;
+          overallFeedback = persisted.overallFeedback || '';
         }
-      );
-      interviewCompleted = true;
+      }
     }
 
     return res.json({
@@ -457,61 +559,100 @@ exports.finishInterview = async (req, res, next) => {
       });
     }
 
-    const interview = await Interview.findOne({
-      _id: req.params.id,
-      userId: req.user._id,
-    }).lean();
+    const MAX_ATTEMPTS = 3;
+    let updated = null;
 
-    if (!interview) {
-      return res.status(404).json({
-        success: false,
-        message: 'Interview not found',
-        code: 'NOT_FOUND',
-      });
-    }
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const interview = await Interview.findOne({
+        _id: req.params.id,
+        userId: req.user._id,
+      }).lean();
 
-    if (interview.status === 'completed') {
-      return res.status(409).json({
-        success: false,
-        message: 'Interview is already completed',
-        code: 'INTERVIEW_COMPLETED',
-      });
-    }
+      if (!interview) {
+        return res.status(404).json({
+          success: false,
+          message: 'Interview not found',
+          code: 'NOT_FOUND',
+        });
+      }
 
-    const answered = interview.questions.filter((q) => q.answer && q.answer.trim().length > 0);
-    if (answered.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Answer at least one question before finishing the interview',
-        code: 'NO_ANSWERS',
-      });
-    }
+      if (interview.status === 'completed') {
+        return res.status(409).json({
+          success: false,
+          message: 'Interview is already completed',
+          code: 'INTERVIEW_COMPLETED',
+        });
+      }
 
-    const sumScore = answered.reduce((sum, q) => sum + (q.score ?? 0), 0);
-    const overallScore = Math.round((sumScore / answered.length) * 10);
-    const totalTimeTaken = answered.reduce((sum, q) => sum + (q.timeSpent || 0), 0);
-    const overallFeedback =
-      `Completed early (${answered.length}/${interview.questions.length} questions answered). ` +
-      buildOverallFeedback(overallScore);
+      const answered = (interview.questions || []).filter(
+        (q) => typeof q.answer === 'string' && q.answer.trim().length > 0
+      );
+      if (answered.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Answer at least one question before finishing the interview',
+          code: 'NO_ANSWERS',
+        });
+      }
 
-    const updated = await Interview.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user._id, status: 'in-progress' },
-      {
-        $set: {
-          status: 'completed',
-          overallScore,
-          totalTimeTaken,
-          overallFeedback,
+      const sumScore = answered.reduce((sum, q) => sum + (q.score ?? 0), 0);
+      const overallScore = Math.round((sumScore / answered.length) * 10);
+      const totalTimeTaken = answered.reduce((sum, q) => sum + (q.timeSpent || 0), 0);
+      const overallFeedback =
+        answered.length === interview.questions.length
+          ? buildOverallFeedback(overallScore)
+          : `Completed early (${answered.length}/${interview.questions.length} questions answered). ` +
+            buildOverallFeedback(overallScore);
+
+      updated = await Interview.findOneAndUpdate(
+        {
+          _id: req.params.id,
+          userId: req.user._id,
+          status: 'in-progress',
+          $expr: {
+            $eq: [ANSWERED_COUNT_EXPR, answered.length],
+          },
         },
-      },
-      { new: true }
-    ).lean();
+        {
+          $set: {
+            status: 'completed',
+            overallScore,
+            totalTimeTaken,
+            overallFeedback,
+          },
+        },
+        { new: true }
+      ).lean();
+
+      if (updated) break;
+    }
 
     if (!updated) {
+      const latest = await Interview.findOne({
+        _id: req.params.id,
+        userId: req.user._id,
+      })
+        .select('status')
+        .lean();
+
+      if (!latest) {
+        return res.status(404).json({
+          success: false,
+          message: 'Interview not found',
+          code: 'NOT_FOUND',
+        });
+      }
+      if (latest.status === 'completed') {
+        return res.status(409).json({
+          success: false,
+          message: 'Interview was already finished',
+          code: 'INTERVIEW_COMPLETED',
+        });
+      }
       return res.status(409).json({
         success: false,
-        message: 'Interview was already finished',
-        code: 'INTERVIEW_COMPLETED',
+        message: 'Interview changed concurrently. Please try finishing again.',
+        code: 'CONFLICT',
       });
     }
 
@@ -531,7 +672,7 @@ exports.finishInterview = async (req, res, next) => {
 exports.getHistory = async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
-    const filter = { userId: req.user._id };
+    const filter = { userId: new mongoose.Types.ObjectId(req.user._id) };
 
     if (typeof req.query.role === 'string' && ROLES.includes(req.query.role)) {
       filter.role = req.query.role;
@@ -542,21 +683,34 @@ exports.getHistory = async (req, res, next) => {
     }
 
     const [rows, total] = await Promise.all([
-      Interview.find(filter)
-        .select(
-          'role experienceLevel mode focus status overallScore totalTimeTaken aiPowered createdAt questions.answer'
-        )
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      Interview.aggregate([
+        { $match: filter },
+        { $sort: { createdAt: -1 } },
+        { $skip: skip },
+        { $limit: limit },
+        {
+          $project: {
+            role: 1,
+            experienceLevel: 1,
+            mode: { $ifNull: ['$mode', 'standard'] },
+            focus: { $ifNull: ['$focus', 'mixed'] },
+            status: 1,
+            overallScore: { $ifNull: ['$overallScore', 0] },
+            totalQuestions: {
+              $cond: [{ $isArray: '$questions' }, { $size: '$questions' }, 0],
+            },
+            answeredCount: ANSWERED_COUNT_EXPR,
+            totalTimeTaken: { $ifNull: ['$totalTimeTaken', 0] },
+            aiPowered: { $ifNull: ['$aiPowered', false] },
+            createdAt: 1,
+          },
+        },
+      ]),
       Interview.countDocuments(filter),
     ]);
 
     const data = rows.map((row) => {
       const id = row._id.toString();
-      const qs = Array.isArray(row.questions) ? row.questions : [];
-      const answeredCount = qs.filter((q) => typeof q.answer === 'string' && q.answer.trim().length > 0).length;
       return {
         _id: id,
         id,
@@ -566,8 +720,8 @@ exports.getHistory = async (req, res, next) => {
         focus: row.focus || 'mixed',
         status: row.status,
         overallScore: row.overallScore ?? 0,
-        totalQuestions: qs.length,
-        answeredCount,
+        totalQuestions: row.totalQuestions ?? 0,
+        answeredCount: row.answeredCount ?? 0,
         totalTimeTaken: row.totalTimeTaken ?? 0,
         aiPowered: Boolean(row.aiPowered),
         createdAt: row.createdAt,
@@ -818,13 +972,18 @@ function getFallbackQuestions(role, experienceLevel, count = 5, focus = 'mixed',
 
   const roleTech = [...(techBank[role] || techBank['Full Stack Developer'])];
   if (resumeContext?.missingKeywords?.length > 0) {
-    const gap = resumeContext.missingKeywords.slice(0, 2).join(' and ');
-    roleTech.unshift({
-      question: `Your target job description emphasizes ${gap}. How have you worked with or approached learning these concepts in practice?`,
-      type: 'technical',
-      difficulty,
-      expectedTopics: resumeContext.missingKeywords.slice(0, 3),
-    });
+    const safeMissing = resumeContext.missingKeywords
+      .filter((kw) => typeof kw === 'string' && kw.trim().length > 0)
+      .map((kw) => kw.trim().slice(0, 64));
+    if (safeMissing.length > 0) {
+      const gap = safeMissing.slice(0, 2).join(' and ');
+      roleTech.unshift({
+        question: `Your target job description emphasizes ${gap}. How have you worked with or approached learning these concepts in practice?`,
+        type: 'technical',
+        difficulty,
+        expectedTopics: safeMissing.slice(0, 3),
+      });
+    }
   }
 
   let selected = [];
@@ -852,9 +1011,18 @@ function getFallbackQuestions(role, experienceLevel, count = 5, focus = 'mixed',
     }
   }
 
-  return selected.slice(0, count).map((q) => ({
-    ...q,
-    difficulty: isSenior && q.difficulty === 'easy' ? 'medium' : q.difficulty,
-    timeLimit: q.difficulty === 'hard' ? 240 : q.difficulty === 'medium' ? 180 : 120,
-  }));
+  return selected.slice(0, count).map((q) => {
+    const effectiveDifficulty = isSenior && q.difficulty === 'easy' ? 'medium' : q.difficulty;
+    return {
+      ...q,
+      question: String(q.question || '').slice(0, 2000),
+      expectedTopics: Array.isArray(q.expectedTopics)
+        ? q.expectedTopics
+            .filter((t) => typeof t === 'string' && t.trim().length > 0)
+            .map((t) => t.trim().slice(0, 80))
+        : [],
+      difficulty: effectiveDifficulty,
+      timeLimit: effectiveDifficulty === 'hard' ? 240 : effectiveDifficulty === 'medium' ? 180 : 120,
+    };
+  });
 }

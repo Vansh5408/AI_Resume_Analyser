@@ -17,6 +17,11 @@ const COVER_LETTER_TONES = ['professional', 'enthusiastic', 'concise'];
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 
+const MAX_PAGINATION_PAGE = 10000;
+const DIGITS_ONLY_REGEX = /^\d+$/;
+const ANSI_ESCAPE_REGEX = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/g;
+const BIDI_OVERRIDE_REGEX = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 class AppError extends Error {
   constructor(message, statusCode = 400, code = 'BAD_REQUEST') {
     super(message);
@@ -24,6 +29,7 @@ class AppError extends Error {
     this.statusCode = statusCode;
     this.code = code;
     this.isOperational = true;
+    Error.captureStackTrace?.(this, this.constructor);
   }
 }
 
@@ -38,23 +44,38 @@ function isValidObjectId(id) {
 function isValidEmail(email) {
   if (typeof email !== 'string') return false;
   const trimmed = email.trim();
-  if (trimmed.length === 0 || trimmed.length > 254) return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+  if (trimmed.length === 0 || trimmed.length > 254 || /\s/.test(trimmed)) return false;
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0 || atIdx !== trimmed.lastIndexOf('@')) return false;
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  if (local.startsWith('.') || local.endsWith('.')) return false;
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const lastDot = domain.lastIndexOf('.');
+  if (lastDot <= 0 || domain.length - lastDot - 1 < 2) return false;
+  return true;
 }
 
 function normalizeEmail(email) {
+  if (typeof email !== 'string') return '';
   return email.trim().toLowerCase();
 }
 
 function clampNumber(value, min, max, fallback) {
+  const low = Math.min(min, max);
+  const high = Math.max(min, max);
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
+    return fallback === 0 ? 0 : fallback;
   }
-  return Math.max(min, Math.min(max, value));
+  const clamped = Math.max(low, Math.min(high, value));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function clampScore(value, fallback = 5, max = 10) {
-  return Math.round(clampNumber(value, 0, max, fallback));
+  const safeMax = typeof max === 'number' && Number.isFinite(max) && max > 0 ? max : 10;
+  const safeFallback = clampNumber(fallback, 0, safeMax, 0);
+  const rounded = Math.round(clampNumber(value, 0, safeMax, safeFallback));
+  return rounded === 0 ? 0 : rounded;
 }
 
 function escapeRegex(str) {
@@ -70,28 +91,40 @@ function sanitizeFilename(name, fallback = 'report') {
     .replace(/\.\.+/g, '')
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/^[-.]+|[-.]+$/g, '')
-    .slice(0, 80);
+    .slice(0, 80)
+    .replace(/^[-.]+|[-.]+$/g, '');
   return cleaned || fallback;
 }
 
 function sanitizeOriginalFilename(name) {
   if (typeof name !== 'string') return 'resume.pdf';
   const base = name.split(/[/\\]/).pop() || 'resume.pdf';
-  const cleaned = base.replace(/[\r\n\t\0<>:"|?*]+/g, '').trim().slice(0, 180);
+  const cleaned = base
+    .replace(ANSI_ESCAPE_REGEX, '')
+    .replace(BIDI_OVERRIDE_REGEX, '')
+    .replace(/[\x00-\x1f\x7f<>:"|?*]+/g, '')
+    .trim()
+    .slice(0, 180);
   return cleaned || 'resume.pdf';
 }
 
 function parsePagination(query, defaultLimit = 20, maxLimit = 50) {
-  const rawPage = Number.parseInt(query?.page, 10);
-  const rawLimit = Number.parseInt(query?.limit, 10);
-  const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawPage =
+    typeof query?.page === 'string' && DIGITS_ONLY_REGEX.test(query.page)
+      ? Number.parseInt(query.page, 10)
+      : Number.NaN;
+  const rawLimit =
+    typeof query?.limit === 'string' && DIGITS_ONLY_REGEX.test(query.limit)
+      ? Number.parseInt(query.limit, 10)
+      : Number.NaN;
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(rawPage, MAX_PAGINATION_PAGE) : 1;
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, maxLimit) : defaultLimit;
   const skip = (page - 1) * limit;
   return { page, limit, skip };
 }
 
-function escapeXmlTags(text) {
-  return String(text || '')
+function escapeXmlTags(value) {
+  return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');

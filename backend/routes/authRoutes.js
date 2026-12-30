@@ -17,6 +17,6 @@ router.post('/login', authLimiter, login);
 router.get('/me', protect, getMe);
 router.post('/logout', protect, logout);
 router.patch('/profile', protect, updateProfile);
-router.patch('/password', protect, changePassword);
+router.patch('/password', authLimiter, protect, changePassword);
 
 module.exports = router;

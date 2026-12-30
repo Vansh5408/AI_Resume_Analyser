@@ -22,6 +22,8 @@ const questionSchema = new mongoose.Schema({
   improvementTips: { type: [String], default: [] },
   sampleAnswer: { type: String, default: '', maxlength: 3000 },
   timeSpent: { type: Number, min: 0, max: 3600, default: 0 },
+  aiPowered: { type: Boolean, default: false },
+  usedFallback: { type: Boolean, default: false },
   evaluation: {
     accuracy: { type: Number, min: 0, max: 10, default: 0 },
     clarity: { type: Number, min: 0, max: 10, default: 0 },

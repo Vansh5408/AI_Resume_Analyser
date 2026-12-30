@@ -19,8 +19,17 @@ exports.getOverview = async (req, res, next) => {
   try {
     const allowedRanges = ['all', '30d', '90d'];
     const range = allowedRanges.includes(req.query.range) ? req.query.range : 'all';
-    const roleFilter =
-      typeof req.query.role === 'string' && ROLES.includes(req.query.role) ? req.query.role : '';
+    let roleFilter = '';
+    if (req.query.role !== undefined && req.query.role !== '') {
+      if (typeof req.query.role !== 'string' || !ROLES.includes(req.query.role)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid role filter',
+          code: 'INVALID_ROLE',
+        });
+      }
+      roleFilter = req.query.role;
+    }
 
     const userObjectId = new mongoose.Types.ObjectId(req.user._id);
     let dateCutoff = null;
@@ -159,6 +168,7 @@ exports.getOverview = async (req, res, next) => {
               {
                 $group: {
                   _id: null,
+                  answeredCount: { $sum: 1 },
                   accuracy: { $avg: '$questions.evaluation.accuracy' },
                   clarity: { $avg: '$questions.evaluation.clarity' },
                   confidence: { $avg: '$questions.evaluation.confidence' },
@@ -238,7 +248,7 @@ exports.getOverview = async (req, res, next) => {
       );
     }
 
-    if (completed > 0 || inProgress > 0) {
+    if ((skillRaw.answeredCount || 0) > 0) {
       const skillEntries = [
         ['Technical Accuracy', skillAverages.accuracy, 'Review core fundamentals and edge cases for your target role.'],
         ['Answer Clarity', skillAverages.clarity, 'Structure answers with Context -> Approach -> Outcome.'],
@@ -247,14 +257,12 @@ exports.getOverview = async (req, res, next) => {
         ['Depth of Insight', skillAverages.depth, 'Explain why choices work under scale and cite concrete examples.'],
       ];
       for (const [label, avgTen, rec] of skillEntries) {
-        if (avgTen > 0) {
-          candidates.push({
-            area: label,
-            score: Math.round(avgTen * 10),
-            category: 'interview',
-            recommendation: rec,
-          });
-        }
+        candidates.push({
+          area: label,
+          score: Math.round(avgTen * 10),
+          category: 'interview',
+          recommendation: rec,
+        });
       }
     }
 
@@ -268,6 +276,7 @@ exports.getOverview = async (req, res, next) => {
       data: {
         range,
         role: roleFilter || null,
+        resumesFilteredByRole: !roleFilter,
         careerReadinessScore,
         resumes: {
           total: resumeTotal,

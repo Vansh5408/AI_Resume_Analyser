@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const ResumeAnalysis = require('../models/ResumeAnalysis');
 const { extractTextFromPDF } = require('../utils/pdfParser');
 const { calculateATSScore } = require('../utils/atsScorer');
@@ -18,10 +19,13 @@ const {
 
 function parseLegacyAiAnalysis(raw) {
   if (!raw) return null;
-  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'object') {
+    return Array.isArray(raw) ? null : raw;
+  }
   if (typeof raw === 'string') {
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
     } catch {
       return { overallAssessment: raw };
     }
@@ -112,16 +116,23 @@ function buildFallbackImprovedResume(analysis) {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => /^[-•*►▪◦●–—]\s+/.test(l) || (l.length >= 40 && l.length <= 180));
-  const verbs = analysis.actionVerbsMissing || ['Delivered', 'Engineered', 'Optimized', 'Streamlined'];
+  const verbs =
+    Array.isArray(analysis.actionVerbsMissing) && analysis.actionVerbsMissing.length > 0
+      ? analysis.actionVerbsMissing
+      : ['Delivered', 'Engineered', 'Optimized', 'Streamlined'];
 
   const improvedBulletPoints = lines.slice(0, 4).map((line, idx) => {
     const clean = line.replace(/^[-•*►▪◦●–—]\s+/, '');
     const verb = verbs[idx % verbs.length];
     const capVerb = verb.charAt(0).toUpperCase() + verb.slice(1);
+    const shouldLowercaseStart = clean.length >= 2 && /[a-z]/.test(clean.charAt(1));
+    const formattedClean = shouldLowercaseStart
+      ? clean.charAt(0).toLowerCase() + clean.slice(1)
+      : clean;
     const kwHint = missingKw[idx] ? ` leveraging ${missingKw[idx]}` : '';
     return {
       original: clean,
-      improved: `${capVerb} ${clean.charAt(0).toLowerCase() + clean.slice(1)}${kwHint}, achieving [X%] measurable improvement.`,
+      improved: `${capVerb} ${formattedClean}${kwHint}, achieving [X%] measurable improvement.`,
     };
   });
 
@@ -166,8 +177,13 @@ function buildFallbackCoverLetter({ analysis, companyName, hiringManager, tone, 
     body = `${greeting}\n\nI am writing to apply for the position advertised by ${companyName}. My background directly supports the priorities outlined in your job description, particularly in ${skillPhrase}.\n\nAcross my previous roles and projects, I have consistently prioritized clear execution, reliable technical quality, and collaborative problem-solving. Reviewing your role requirements highlighted clear alignment between the capabilities I bring and the outcomes your team seeks to achieve.\n\nI would appreciate the opportunity to discuss how my experience can contribute to ${companyName}. Thank you for your time and consideration.\n\nSincerely,\n${signOffName}`;
   }
 
+  const subjectLine = `Application for Open Role at ${companyName} — ${signOffName}`
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 200);
+
   return {
-    subjectLine: `Application for Open Role at ${companyName} — ${signOffName}`,
+    subjectLine,
     content: body,
   };
 }
@@ -206,7 +222,8 @@ exports.analyzeResume = async (req, res, next) => {
     }
 
     const resumeText = await extractTextFromPDF(req.file.buffer);
-    if (!resumeText || resumeText.trim().length < 50) {
+    const trimmedResumeText = typeof resumeText === 'string' ? resumeText.trim() : '';
+    if (!trimmedResumeText || trimmedResumeText.length < 50) {
       return res.status(400).json({
         success: false,
         message:
@@ -215,7 +232,7 @@ exports.analyzeResume = async (req, res, next) => {
       });
     }
 
-    const cappedResumeText = resumeText.slice(0, 95000);
+    const cappedResumeText = trimmedResumeText.slice(0, 95000);
     const atsResult = calculateATSScore(cappedResumeText, trimmedJD);
 
     let aiAnalysis = null;
@@ -277,31 +294,55 @@ exports.analyzeResume = async (req, res, next) => {
 exports.getHistory = async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
-    const filter = { userId: req.user._id };
+    const filter = { userId: new mongoose.Types.ObjectId(req.user._id) };
 
     if (typeof req.query.q === 'string' && req.query.q.trim().length > 0) {
       const safeQuery = escapeRegex(req.query.q.trim().slice(0, 100));
       filter.fileName = { $regex: safeQuery, $options: 'i' };
     }
 
-    const minScore = Number(req.query.minScore);
-    const maxScore = Number(req.query.maxScore);
-    if (Number.isFinite(minScore) && req.query.minScore !== '' && req.query.minScore !== undefined) {
-      filter.atsScore = { ...(filter.atsScore || {}), $gte: Math.max(0, Math.min(100, minScore)) };
+    if (typeof req.query.minScore === 'string' && req.query.minScore.trim() !== '') {
+      const minScore = Number(req.query.minScore.trim());
+      if (Number.isFinite(minScore)) {
+        filter.atsScore = { ...(filter.atsScore || {}), $gte: Math.max(0, Math.min(100, minScore)) };
+      }
     }
-    if (Number.isFinite(maxScore) && req.query.maxScore !== '' && req.query.maxScore !== undefined) {
-      filter.atsScore = { ...(filter.atsScore || {}), $lte: Math.max(0, Math.min(100, maxScore)) };
+    if (typeof req.query.maxScore === 'string' && req.query.maxScore.trim() !== '') {
+      const maxScore = Number(req.query.maxScore.trim());
+      if (Number.isFinite(maxScore)) {
+        filter.atsScore = { ...(filter.atsScore || {}), $lte: Math.max(0, Math.min(100, maxScore)) };
+      }
     }
 
     const [rows, total] = await Promise.all([
-      ResumeAnalysis.find(filter)
-        .select(
-          'fileName atsScore keywordScore formattingScore matchedKeywords missingKeywords improvedVersion.generatedAt coverLetters aiPowered createdAt'
-        )
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      ResumeAnalysis.aggregate([
+        { $match: filter },
+        { $sort: { createdAt: -1 } },
+        { $skip: skip },
+        { $limit: limit },
+        {
+          $project: {
+            fileName: 1,
+            atsScore: { $ifNull: ['$atsScore', 0] },
+            keywordScore: { $ifNull: ['$keywordScore', 0] },
+            formattingScore: { $ifNull: ['$formattingScore', 0] },
+            matchedCount: {
+              $cond: [{ $isArray: '$matchedKeywords' }, { $size: '$matchedKeywords' }, 0],
+            },
+            missingCount: {
+              $cond: [{ $isArray: '$missingKeywords' }, { $size: '$missingKeywords' }, 0],
+            },
+            coverLetterCount: {
+              $cond: [{ $isArray: '$coverLetters' }, { $size: '$coverLetters' }, 0],
+            },
+            hasImprovedVersion: {
+              $ne: [{ $ifNull: ['$improvedVersion.generatedAt', null] }, null],
+            },
+            aiPowered: { $ifNull: ['$aiPowered', false] },
+            createdAt: 1,
+          },
+        },
+      ]),
       ResumeAnalysis.countDocuments(filter),
     ]);
 
@@ -314,10 +355,10 @@ exports.getHistory = async (req, res, next) => {
         atsScore: row.atsScore ?? 0,
         keywordScore: row.keywordScore ?? 0,
         formattingScore: row.formattingScore ?? 0,
-        matchedKeywordsCount: Array.isArray(row.matchedKeywords) ? row.matchedKeywords.length : 0,
-        missingKeywordsCount: Array.isArray(row.missingKeywords) ? row.missingKeywords.length : 0,
-        hasImprovedVersion: Boolean(row.improvedVersion?.generatedAt),
-        coverLetterCount: Array.isArray(row.coverLetters) ? row.coverLetters.length : 0,
+        matchedKeywordsCount: row.matchedCount ?? 0,
+        missingKeywordsCount: row.missingCount ?? 0,
+        hasImprovedVersion: Boolean(row.hasImprovedVersion),
+        coverLetterCount: row.coverLetterCount ?? 0,
         aiPowered: Boolean(row.aiPowered),
         createdAt: row.createdAt,
       };
@@ -429,7 +470,11 @@ exports.improveResume = async (req, res, next) => {
     const analysis = await ResumeAnalysis.findOne({
       _id: analysisId,
       userId: req.user._id,
-    });
+    })
+      .select(
+        'resumeText jobDescription missingKeywords matchedKeywords sectionAnalysis actionVerbsMissing suggestions improvedVersion'
+      )
+      .lean();
 
     if (!analysis) {
       return res.status(404).json({
@@ -483,8 +528,21 @@ exports.improveResume = async (req, res, next) => {
       usedFallback,
     };
 
-    analysis.improvedVersion = savedVersion;
-    await analysis.save();
+    const updated = await ResumeAnalysis.findOneAndUpdate(
+      { _id: analysis._id, userId: req.user._id },
+      { $set: { improvedVersion: savedVersion } },
+      { new: true, runValidators: true }
+    )
+      .select('_id')
+      .lean();
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
+    }
 
     return res.json({
       success: true,
@@ -520,10 +578,10 @@ exports.rescoreResume = async (req, res, next) => {
         code: 'VALIDATION_ERROR',
       });
     }
-    if (resumeText.length > 50000) {
+    if (resumeText.length > 95000) {
       return res.status(400).json({
         success: false,
-        message: 'Resume text must be at most 50,000 characters',
+        message: 'Resume text must be at most 95,000 characters',
         code: 'VALIDATION_ERROR',
       });
     }
@@ -619,7 +677,9 @@ exports.generateCoverLetterHandler = async (req, res, next) => {
     const analysis = await ResumeAnalysis.findOne({
       _id: req.params.id,
       userId: req.user._id,
-    });
+    })
+      .select('resumeText jobDescription matchedKeywords')
+      .lean();
 
     if (!analysis) {
       return res.status(404).json({
@@ -660,7 +720,7 @@ exports.generateCoverLetterHandler = async (req, res, next) => {
       });
     }
 
-    analysis.coverLetters.push({
+    const newLetter = {
       companyName: cleanCompany,
       hiringManager: cleanManager,
       tone,
@@ -669,15 +729,35 @@ exports.generateCoverLetterHandler = async (req, res, next) => {
       aiPowered,
       usedFallback,
       createdAt: new Date(),
-    });
+    };
 
-    // Cap stored cover letters to the most recent 10 per analysis
-    if (analysis.coverLetters.length > 10) {
-      analysis.coverLetters = analysis.coverLetters.slice(-10);
+    // Atomically push and cap stored cover letters to the most recent 10 per analysis
+    const updated = await ResumeAnalysis.findOneAndUpdate(
+      { _id: analysis._id, userId: req.user._id },
+      {
+        $push: {
+          coverLetters: {
+            $each: [newLetter],
+            $slice: -10,
+          },
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+        projection: { coverLetters: { $slice: -1 } },
+      }
+    ).lean();
+
+    if (!updated || !Array.isArray(updated.coverLetters) || updated.coverLetters.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Analysis not found',
+        code: 'NOT_FOUND',
+      });
     }
 
-    await analysis.save();
-    const saved = analysis.coverLetters[analysis.coverLetters.length - 1];
+    const saved = updated.coverLetters[updated.coverLetters.length - 1];
 
     return res.status(201).json({
       success: true,
@@ -713,11 +793,23 @@ exports.exportAnalysis = async (req, res, next) => {
       });
     }
 
-    const format = req.query.format === 'json' ? 'json' : 'md';
+    const rawFormat = req.query.format === undefined ? 'md' : req.query.format;
+    const allowedFormats = ['md', 'markdown', 'txt', 'json'];
+    const normalizedFormat = typeof rawFormat === 'string' ? rawFormat.trim().toLowerCase() : '';
+    if (!allowedFormats.includes(normalizedFormat)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unsupported export format. Allowed formats: md, markdown, txt, json',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
     const analysis = await ResumeAnalysis.findOne({
       _id: req.params.id,
       userId: req.user._id,
-    }).lean();
+    })
+      .select('-resumeText -jobDescription')
+      .lean();
 
     if (!analysis) {
       return res.status(404).json({
@@ -732,7 +824,7 @@ exports.exportAnalysis = async (req, res, next) => {
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    if (format === 'json') {
+    if (normalizedFormat === 'json') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${baseName}-ats-report.json"`);
       return res.send(JSON.stringify(data, null, 2));
@@ -742,11 +834,17 @@ exports.exportAnalysis = async (req, res, next) => {
       .map(([key, ok]) => `- ${ok ? '[x]' : '[ ]'} ${key.replace(/^has/, '')}`)
       .join('\n');
 
+    const createdDate = data.createdAt ? new Date(data.createdAt) : null;
+    const formattedDate =
+      createdDate && !Number.isNaN(createdDate.getTime())
+        ? createdDate.toISOString()
+        : 'N/A';
+
     const markdownLines = [
       `# ATS Resume Analysis Report`,
       ``,
       `- **File:** ${data.fileName}`,
-      `- **Date:** ${new Date(data.createdAt).toISOString()}`,
+      `- **Date:** ${formattedDate}`,
       `- **Mode:** ${data.aiPowered ? 'Live AI + Algorithmic' : 'Algorithmic Scoring (Fallback)'}`,
       ``,
       `## Scores`,
@@ -787,8 +885,13 @@ exports.exportAnalysis = async (req, res, next) => {
       );
     }
 
-    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${baseName}-ats-report.md"`);
+    if (normalizedFormat === 'txt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}-ats-report.txt"`);
+    } else {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}-ats-report.md"`);
+    }
     return res.send(markdownLines.join('\n') + '\n');
   } catch (error) {
     return next(error);

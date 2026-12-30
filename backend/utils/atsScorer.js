@@ -9,6 +9,8 @@
  *  5. Length & Keyword Density Score (10%)
  */
 
+const { escapeRegex, isValidEmail } = require('./constants');
+
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'is', 'are', 'was', 'were', 'be',
   'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would',
@@ -27,7 +29,7 @@ const STOP_WORDS = new Set([
   'required', 'preferred', 'strong', 'years', 'year', 'team', 'teams', 'role',
   'candidate', 'candidates', 'ability', 'responsibilities', 'qualifications',
   'company', 'join', 'looking', 'help', 'good', 'great', 'must', 'plus',
-  'bonus', 'eg', 'ie', 'via', 'per', 'etc', 'across', 'within', 'based',
+  'bonus', 'eg', 'e.g', 'ie', 'i.e', 'via', 'per', 'across', 'within', 'based',
   'make', 'like', 'knowledge', 'skills', 'skill', 'understanding', 'excellent',
   'proven', 'minimum', 'degree', 'bachelor', 'master', 'job', 'description',
   'position', 'opportunity', 'benefits', 'salary', 'location', 'remote',
@@ -50,7 +52,7 @@ const ACTION_VERBS = [
 
 const ACTION_VERB_REGEXES = ACTION_VERBS.map((verb) => ({
   verb,
-  regex: new RegExp(`\\b${verb}\\b`, 'i'),
+  regex: new RegExp(`(?<![\\p{L}\\p{N}-])${verb}(?![\\p{L}\\p{N}-])`, 'iu'),
 }));
 
 const SECTION_KEYWORDS = {
@@ -64,26 +66,64 @@ const SECTION_KEYWORDS = {
 };
 
 const BULLET_LINE_REGEX = /^\s*(?:[-•*►▪◦●–—]|\d+[.)])\s+\S/;
-const METRICS_REGEX = /\b\d+(?:\.\d+)?%|\b\d+\+|\$\d[\d,.]*|\b\d[\d,]*\s*(?:users|customers|clients|projects|teams|engineers|requests|ms|x|k|m|million|billion|hrs|hours|days)\b/i;
+const METRICS_REGEX = /(?<!\d)\d{1,12}(?:\.\d{1,4})?%|(?<!\d)\d{1,12}\+|\$\d{1,12}(?:,\d{3})*(?:\.\d{1,2})?|(?<![\d,])\d{1,12}(?:,\d{3})*[ \t]*(?:users|customers|clients|projects|teams|engineers|requests|ms|x|k|m|million|billion|hrs|hours|days)(?![a-z0-9])/i;
+const PHONE_CANDIDATE_REGEX = /(?<!\d)\+?\d[\d \t().-]{7,20}\d(?!\d)/g;
+const YEAR_RANGE_REGEX = /^(?:19|20)\d{2}[ \t]*[-–—][ \t]*(?:19|20)\d{2}$/;
+const EMAIL_STRIP_REGEX = /^[<([{"']+|[>)\]}"',;:.]+$/g;
+const LEADING_TRIM_REGEX = /^[^\p{L}\p{N}.]+/u;
+const TRAILING_TRIM_REGEX = /[^\p{L}\p{N}+#]+$/u;
+const TOKEN_SPLIT_REGEX = /[^\p{L}\p{N}\s+#./-]+/gu;
+const HAS_ALNUM_REGEX = /[\p{L}\p{N}]/u;
+const DOTNET_TOKEN_REGEX = /^\.net\d*$/;
+const MAX_TOKEN_LENGTH = 64;
+
+function hasEmailAddress(text) {
+  if (!text || !text.includes('@')) return false;
+  const parts = text.split(/\s+/);
+  for (const part of parts) {
+    if (!part.includes('@')) continue;
+    const cleaned = part.replace(EMAIL_STRIP_REGEX, '');
+    if (cleaned.length <= 254 && isValidEmail(cleaned)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPhoneNumber(text) {
+  if (!text) return false;
+  PHONE_CANDIDATE_REGEX.lastIndex = 0;
+  let match;
+  while ((match = PHONE_CANDIDATE_REGEX.exec(text)) !== null) {
+    const candidate = match[0].trim();
+    if (YEAR_RANGE_REGEX.test(candidate)) continue;
+    const digitCount = candidate.replace(/\D/g, '').length;
+    if (digitCount >= 10 && digitCount <= 15) return true;
+  }
+  return false;
+}
 
 function normalizeToken(raw) {
-  // Strip leading/trailing punctuation while keeping internal +, #, ., /, - (e.g. c++, c#, node.js, ci/cd)
+  // Strip leading/trailing punctuation (including leading #) while keeping internal +, #, ., /, - (e.g. c++, c#, node.js, ci/cd)
   let token = raw.toLowerCase().trim();
-  token = token.replace(/^[^a-z0-9.#]+|[^a-z0-9+#]+$/g, '');
-  // Drop lone leading dot unless it's a known tech like ".net"
-  if (token.startsWith('.') && token !== '.net') {
+  token = token.replace(LEADING_TRIM_REGEX, '').replace(TRAILING_TRIM_REGEX, '');
+  // Drop leading dot unless it's a known tech like ".net" or ".net8"
+  if (token.startsWith('.') && !DOTNET_TOKEN_REGEX.test(token)) {
     token = token.replace(/^\.+/, '');
   }
   token = token.replace(/\.+$/g, '');
+  if (!token || token.length > MAX_TOKEN_LENGTH || !HAS_ALNUM_REGEX.test(token)) {
+    return '';
+  }
   return token;
 }
 
 function tokenizeText(text) {
   if (typeof text !== 'string' || !text.trim()) return [];
-  const rawParts = text.toLowerCase().replace(/[^a-z0-9\s+#./-]/g, ' ').split(/\s+/);
+  const rawParts = text.toLowerCase().replace(TOKEN_SPLIT_REGEX, ' ').split(/\s+/);
   const tokens = [];
   for (const part of rawParts) {
-    // Handle slash-joined pairs like "react/redux" except "ci/cd" and "ui/ux"
+    // Handle slash-joined pairs like "react/redux" except "ci/cd", "ui/ux", and "tcp/ip"
     const cleaned = normalizeToken(part);
     if (!cleaned) continue;
     if (cleaned.includes('/') && cleaned !== 'ci/cd' && cleaned !== 'ui/ux' && cleaned !== 'tcp/ip') {
@@ -98,7 +138,9 @@ function tokenizeText(text) {
   return tokens;
 }
 
-const SHORT_TECH_TOKENS = new Set(['c', 'r', 'go', 'ai', 'ml', 'ui', 'ux', 'qa', 'js', 'ts', 'ci', 'cd', 'db', 's3', 'ec2']);
+const SHORT_TECH_TOKENS = new Set([
+  'c', 'c#', 'f#', 'r', 'go', 'ai', 'ml', 'ui', 'ux', 'qa', 'js', 'ts', 'ci', 'cd', 'db', 's3', 'ec2',
+]);
 
 function isMeaningfulToken(token) {
   if (!token || STOP_WORDS.has(token)) return false;
@@ -162,16 +204,18 @@ function calculateKeywordScore(resumeText, jdText) {
   matchedWords.sort((a, b) => b.freq - a.freq);
   missingEntries.sort((a, b) => b.freq - a.freq);
 
-  const matchedBigrams = [];
+  const matchedBigramEntries = [];
   let totalImportantBigrams = 0;
   for (const [bg, freq] of jd.bigramCounts.entries()) {
-    if (freq >= 2 || resumeBigramSet.has(bg)) {
+    if (freq >= 2) {
       totalImportantBigrams += 1;
       if (resumeBigramSet.has(bg)) {
-        matchedBigrams.push(bg);
+        matchedBigramEntries.push({ bg, freq });
       }
     }
   }
+  matchedBigramEntries.sort((a, b) => b.freq - a.freq);
+  const matchedBigrams = matchedBigramEntries.map((entry) => entry.bg);
 
   const totalJdWords = jd.words.length || 1;
   const wordCoverage = matchedWords.length / totalJdWords;
@@ -183,7 +227,9 @@ function calculateKeywordScore(resumeText, jdText) {
     : wordCoverage;
   const score = Math.min(100, Math.round(rawScore * 100));
 
-  const matchedKeywords = [...new Set([...matchedWords.map((m) => m.word), ...matchedBigrams.slice(0, 10)])];
+  const matchedKeywords = [
+    ...new Set([...matchedWords.map((m) => m.word), ...matchedBigrams.slice(0, 10)]),
+  ].slice(0, 100);
   const missingKeywords = missingEntries.slice(0, 25).map((m) => m.word);
 
   // Keyword density across resume tokens
@@ -203,13 +249,9 @@ function calculateKeywordScore(resumeText, jdText) {
   };
 }
 
-function escapeForRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function hasSectionHeading(lines, fullText, keywords) {
+function hasSectionHeading(lines, fullText, keywords, hasEmail) {
   for (const kw of keywords) {
-    const escaped = escapeForRegex(kw);
+    const escaped = escapeRegex(kw);
     const headingRegex = new RegExp(`^\\s*[#*\\-–•]*\\s*${escaped}(?:\\s*[:\\-–|]|\\s*$)`, 'i');
     if (lines.some((line) => line.length <= 60 && headingRegex.test(line))) {
       return true;
@@ -217,27 +259,27 @@ function hasSectionHeading(lines, fullText, keywords) {
   }
   // Fallback for contact/email/linkedin inline clues in header
   if (keywords === SECTION_KEYWORDS.contact) {
-    const emailFound = /\S+@\S+\.\S+/.test(fullText);
-    const phoneFound = /\+?\d[\d\s().-]{7,}\d/.test(fullText);
+    const emailFound = typeof hasEmail === 'boolean' ? hasEmail : hasEmailAddress(fullText);
+    const phoneFound = hasPhoneNumber(fullText);
     const socialFound = /\b(?:linkedin\.com|github\.com)\b/i.test(fullText);
     return emailFound || phoneFound || socialFound;
   }
   // Safe word-boundary fallback for multi-word section keywords
   for (const kw of keywords) {
     if (kw.includes(' ')) {
-      const phraseRegex = new RegExp(`\\b${escapeForRegex(kw)}\\b`, 'i');
+      const phraseRegex = new RegExp(`\\b${escapeRegex(kw)}\\b`, 'i');
       if (phraseRegex.test(fullText)) return true;
     }
   }
   return false;
 }
 
-function calculateSectionScore(resumeText) {
+function calculateSectionScore(resumeText, hasEmail) {
   const lines = resumeText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const sections = {};
 
   for (const [section, keywords] of Object.entries(SECTION_KEYWORDS)) {
-    sections[section] = hasSectionHeading(lines, resumeText, keywords);
+    sections[section] = hasSectionHeading(lines, resumeText, keywords, hasEmail);
   }
 
   // Core 6 sections carry full weight; Certifications adds a bonus signal when missing/present
@@ -281,13 +323,13 @@ function calculateActionVerbScore(resumeText) {
   };
 }
 
-function calculateFormattingScore(resumeText) {
+function calculateFormattingScore(resumeText, hasEmail) {
   const lines = resumeText.split(/\r?\n/);
   const wordCount = resumeText.trim() ? resumeText.trim().split(/\s+/).filter(Boolean).length : 0;
   const bulletCount = lines.filter((l) => BULLET_LINE_REGEX.test(l)).length;
   const hasMetrics = METRICS_REGEX.test(resumeText);
-  const hasEmail = /\S+@\S+\.\S+/.test(resumeText);
-  const hasLinks = /\b(?:linkedin\.com|github\.com|https?:\/\/)\b/i.test(resumeText);
+  const emailFound = typeof hasEmail === 'boolean' ? hasEmail : hasEmailAddress(resumeText);
+  const hasLinks = /\b(?:linkedin\.com|github\.com)\b|https?:\/\/\S+/i.test(resumeText);
 
   let score = 100;
 
@@ -295,7 +337,7 @@ function calculateFormattingScore(resumeText) {
   else if (bulletCount < 4) score -= 12;
 
   if (!hasMetrics) score -= 20;
-  if (!hasEmail) score -= 15;
+  if (!emailFound) score -= 15;
   if (!hasLinks) score -= 5;
 
   // Penalize overly long walls of text (> 450 chars with no newline break)
@@ -332,7 +374,7 @@ function calculateLengthDensityScore(wordCount, keywordDensity) {
     lengthPoints = 10;
   }
 
-  // Ideal JD keyword density: 2%-10% (40 pts); >18% suggests keyword stuffing
+  // Ideal JD keyword density: 2%-10% (40 pts); >16% suggests keyword stuffing
   let densityPoints = 0;
   if (keywordDensity >= 0.02 && keywordDensity <= 0.1) {
     densityPoints = 40;
@@ -374,10 +416,10 @@ function buildATSSuggestions(atsResult) {
   if (!atsResult.hasMetrics) {
     suggestions.push('Quantify achievements with metrics (e.g., %, revenue, latency, or team size).');
   }
-  if (atsResult.wordCount < 250) {
-    suggestions.push('Expand your resume with more detail on impact and tools used (aim for 350–900 words).');
-  } else if (atsResult.wordCount > 1300) {
-    suggestions.push('Tighten older or less relevant bullets to keep the resume concise (1–2 pages).');
+  if (atsResult.wordCount < 300) {
+    suggestions.push('Expand your resume with more detail on impact and tools used (aim for 300–1100 words).');
+  } else if (atsResult.wordCount > 1100) {
+    suggestions.push('Tighten older or less relevant bullets to keep the resume concise (aim for 300–1100 words).');
   }
   if (atsResult.actionVerbsUsed.length < 5 && atsResult.actionVerbsMissing.length > 0) {
     suggestions.push(
@@ -394,10 +436,44 @@ function calculateATSScore(resumeText, jobDescription) {
   const safeResume = typeof resumeText === 'string' ? resumeText : '';
   const safeJD = typeof jobDescription === 'string' ? jobDescription : '';
 
+  if (!safeResume.trim()) {
+    const jdMissing = [...extractKeywords(safeJD).wordCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 25)
+      .map(([word]) => word);
+    const result = {
+      atsScore: 0,
+      keywordScore: 0,
+      formattingScore: 0,
+      sectionScore: 0,
+      actionVerbScore: 0,
+      lengthDensityScore: 0,
+      matchedKeywords: [],
+      missingKeywords: jdMissing,
+      sectionAnalysis: {
+        hasContact: false,
+        hasSummary: false,
+        hasExperience: false,
+        hasEducation: false,
+        hasSkills: false,
+        hasProjects: false,
+        hasCertifications: false,
+      },
+      actionVerbsUsed: [],
+      actionVerbsMissing: ACTION_VERBS.slice(0, 12),
+      wordCount: 0,
+      bulletCount: 0,
+      hasMetrics: false,
+    };
+    result.suggestions = buildATSSuggestions(result);
+    return result;
+  }
+
+  const hasEmail = hasEmailAddress(safeResume);
   const keyword = calculateKeywordScore(safeResume, safeJD);
-  const section = calculateSectionScore(safeResume);
+  const section = calculateSectionScore(safeResume, hasEmail);
   const actionVerb = calculateActionVerbScore(safeResume);
-  const formatting = calculateFormattingScore(safeResume);
+  const formatting = calculateFormattingScore(safeResume, hasEmail);
   const lengthDensityScore = calculateLengthDensityScore(formatting.wordCount, keyword.keywordDensity);
 
   const atsScore = Math.min(

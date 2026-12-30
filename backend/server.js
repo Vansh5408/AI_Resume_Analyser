@@ -11,7 +11,22 @@ const { AppError } = require('./utils/constants');
 // Load env vars before validating config or mounting routes
 dotenv.config();
 
+function resolveTrustProxy() {
+  const raw = process.env.TRUST_PROXY;
+  if (raw === undefined || raw.trim() === '') {
+    return process.env.NODE_ENV === 'production' ? 1 : false;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  if (/^\d+$/.test(normalized)) {
+    return Number.parseInt(normalized, 10);
+  }
+  throw new Error('TRUST_PROXY must be "true", "false", or a non-negative integer');
+}
+
 function validateEnv() {
+  const isProd = process.env.NODE_ENV === 'production';
   const missing = [];
   if (!process.env.MONGODB_URI || !process.env.MONGODB_URI.trim()) {
     missing.push('MONGODB_URI');
@@ -23,12 +38,38 @@ function validateEnv() {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
   }
 
+  if (process.env.PORT !== undefined && String(process.env.PORT).trim() !== '') {
+    const rawPort = String(process.env.PORT).trim();
+    const portNum = Number(rawPort);
+    if (!/^\d+$/.test(rawPort) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error('PORT must be an integer between 1 and 65535');
+    }
+  }
+
+  if (process.env.JWT_EXPIRES_IN !== undefined && String(process.env.JWT_EXPIRES_IN).trim() !== '') {
+    if (!/^\d+[smhdwMy]?$/.test(String(process.env.JWT_EXPIRES_IN).trim())) {
+      throw new Error('JWT_EXPIRES_IN must match /^\\d+[smhdwMy]?$/');
+    }
+  }
+
+  resolveTrustProxy();
+
   const secret = process.env.JWT_SECRET.trim();
-  if (secret.length < 32 || secret.includes('change-this')) {
+  if (secret.length < 32 || /change-this/i.test(secret)) {
+    const msg =
+      'JWT_SECRET is shorter than 32 characters or uses a placeholder value. Rotate it to a strong random secret (>=32 bytes).';
+    if (isProd) {
+      throw new Error(`Invalid environment configuration: ${msg}`);
+    }
+    console.warn(`SECURITY WARNING: ${msg}`);
+  }
+
+  if (isProd && (!process.env.FRONTEND_URL || !process.env.FRONTEND_URL.trim())) {
     console.warn(
-      'SECURITY WARNING: JWT_SECRET is shorter than 32 characters or uses a placeholder value. Rotate it to a strong random secret (>=32 bytes).'
+      'WARNING: FRONTEND_URL is not set in production. Browser cross-origin requests will be blocked by CORS.'
     );
   }
+
   if (!isAiConfigured()) {
     console.warn(
       'INFO: OPENAI_API_KEY is not configured or uses a placeholder. Running in algorithmic fallback mode.'
@@ -67,18 +108,16 @@ function buildCorsOptions() {
 function createApp() {
   const app = express();
 
-  // Respect X-Forwarded-* headers behind Render / reverse proxies for accurate rate limiting
-  app.set('trust proxy', 1);
-
-  // Security headers
-  app.use(helmet());
-  app.use(cors(buildCorsOptions()));
+  // Respect X-Forwarded-* headers only when explicitly configured (or 1 hop in production)
+  app.set('trust proxy', resolveTrustProxy());
 
   // Request ID & structured access logging (never logs headers, tokens, or payloads)
   app.use((req, res, next) => {
-    const requestId = req.headers['x-request-id'] && typeof req.headers['x-request-id'] === 'string'
-      ? req.headers['x-request-id'].slice(0, 64)
-      : crypto.randomUUID();
+    const rawRequestId = req.headers['x-request-id'];
+    const requestId =
+      typeof rawRequestId === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(rawRequestId)
+        ? rawRequestId
+        : crypto.randomUUID();
     const start = Date.now();
     req.requestId = requestId;
     res.setHeader('X-Request-Id', requestId);
@@ -100,11 +139,11 @@ function createApp() {
     next();
   });
 
-  // Strict payload size limits
-  app.use(express.json({ limit: '1mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+  // Security headers
+  app.use(helmet());
+  app.use(cors(buildCorsOptions()));
 
-  // Health check — intentionally exempt from rate limiting
+  // Health check — intentionally exempt from rate limiting and body parsing
   app.get('/api/health', (req, res) => {
     const db = getDbStatus();
     const healthy = db === 'connected';
@@ -117,8 +156,12 @@ function createApp() {
     });
   });
 
-  // General API rate limiter
+  // General API rate limiter BEFORE body parsers to block unauthenticated parse floods
   app.use('/api', generalLimiter);
+
+  // Strict payload size limits
+  app.use('/api', express.json({ limit: '1mb' }));
+  app.use('/api', express.urlencoded({ extended: false, limit: '1mb' }));
 
   // API Routes
   app.use('/api/auth', require('./routes/authRoutes'));
@@ -126,8 +169,8 @@ function createApp() {
   app.use('/api/interview', require('./routes/interviewRoutes'));
   app.use('/api/analytics', require('./routes/analyticsRoutes'));
 
-  // JSON 404 for unknown API routes
-  app.use('/api/*', (req, res) => {
+  // JSON 404 for unknown API routes (including exact /api)
+  app.use('/api', (req, res) => {
     return res.status(404).json({
       success: false,
       message: 'API route not found',
@@ -137,6 +180,28 @@ function createApp() {
 
   // Centralized error handler (never leaks internal error messages on 500s)
   app.use((err, req, res, _next) => {
+    if (res.headersSent) {
+      return _next(err);
+    }
+
+    if (!err || typeof err !== 'object') {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          requestId: req.requestId,
+          method: req.method,
+          path: req.originalUrl ? req.originalUrl.split('?')[0] : req.path,
+          name: 'NonObjectError',
+          message: String(err),
+        })
+      );
+      return res.status(500).json({
+        success: false,
+        message: 'Internal server error',
+        code: 'INTERNAL_ERROR',
+      });
+    }
+
     if (err instanceof AppError) {
       return res.status(err.statusCode).json({
         success: false,
@@ -145,7 +210,10 @@ function createApp() {
       });
     }
 
-    if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    if (
+      err.type === 'entity.parse.failed' ||
+      (err instanceof SyntaxError && err.status === 400 && 'body' in err)
+    ) {
       return res.status(400).json({
         success: false,
         message: 'Malformed JSON request body',
@@ -174,6 +242,13 @@ function createApp() {
           success: false,
           message: 'Please upload only one PDF file.',
           code: 'LIMIT_FILE_COUNT',
+        });
+      }
+      if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+        return res.status(400).json({
+          success: false,
+          message: 'Unexpected file field. Please upload a single PDF using the "resume" field.',
+          code: 'LIMIT_UNEXPECTED_FILE',
         });
       }
       return res.status(400).json({
@@ -208,14 +283,19 @@ function createApp() {
       });
     }
 
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        requestId: req.requestId,
-        message: err.message,
-        name: err.name,
-      })
-    );
+    const errorLog = {
+      level: 'error',
+      requestId: req.requestId,
+      method: req.method,
+      path: req.originalUrl ? req.originalUrl.split('?')[0] : req.path,
+      code: err.code,
+      message: err.message,
+      name: err.name,
+    };
+    if (process.env.NODE_ENV !== 'production' && err.stack) {
+      errorLog.stack = err.stack;
+    }
+    console.error(JSON.stringify(errorLog));
 
     return res.status(500).json({
       success: false,
@@ -229,6 +309,7 @@ function createApp() {
 
 let server = null;
 let isShuttingDown = false;
+let processHandlersAttached = false;
 
 async function shutdown(signal, exitCode = 0) {
   if (isShuttingDown) return;
@@ -241,41 +322,79 @@ async function shutdown(signal, exitCode = 0) {
   }, 10000);
   forceTimer.unref();
 
+  let closeAllTimer = null;
+  let finalExitCode = exitCode;
+
   try {
     if (server) {
-      await new Promise((resolve) => server.close(resolve));
+      const activeServer = server;
+      await new Promise((resolve) => {
+        closeAllTimer = setTimeout(() => {
+          activeServer.closeAllConnections?.();
+        }, 5000);
+        closeAllTimer.unref();
+
+        activeServer.close((err) => {
+          if (err) {
+            console.error('Error closing HTTP server:', err.message);
+            finalExitCode = 1;
+          }
+          resolve();
+        });
+        activeServer.closeIdleConnections?.();
+      });
     }
     await disconnectDB();
     console.log('Graceful shutdown complete.');
-    process.exit(exitCode);
+    process.exit(finalExitCode);
   } catch (err) {
     console.error('Error during shutdown:', err.message);
     process.exit(1);
+  } finally {
+    if (closeAllTimer) clearTimeout(closeAllTimer);
+    clearTimeout(forceTimer);
   }
 }
 
+function attachProcessHandlers() {
+  if (processHandlersAttached) return;
+  processHandlersAttached = true;
+
+  process.on('SIGTERM', () => shutdown('SIGTERM', 0));
+  process.on('SIGINT', () => shutdown('SIGINT', 0));
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled Promise Rejection:', reason?.message || reason);
+    shutdown('unhandledRejection', 1);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception:', err.message);
+    shutdown('uncaughtException', 1);
+  });
+}
+
 async function startServer() {
+  attachProcessHandlers();
   validateEnv();
   await connectDB();
 
   const app = createApp();
   const PORT = Number(process.env.PORT) || 5000;
 
-  server = app.listen(PORT, () => {
-    console.log(
-      `AI CareerForge API listening on port ${PORT} (${process.env.NODE_ENV || 'development'})`
-    );
+  server = await new Promise((resolve, reject) => {
+    const httpServer = app.listen(PORT, () => {
+      httpServer.off('error', onError);
+      console.log(
+        `AI CareerForge API listening on port ${PORT} (${process.env.NODE_ENV || 'development'})`
+      );
+      resolve(httpServer);
+    });
+    const onError = (err) => {
+      reject(err);
+    };
+    httpServer.once('error', onError);
   });
 
-  process.on('SIGTERM', () => shutdown('SIGTERM', 0));
-  process.on('SIGINT', () => shutdown('SIGINT', 0));
-  process.on('unhandledRejection', (reason) => {
-    console.error('Unhandled Promise Rejection:', reason?.message || reason);
-  });
-  process.on('uncaughtException', (err) => {
-    console.error('Uncaught Exception:', err.message);
-    shutdown('uncaughtException', 1);
-  });
+  return server;
 }
 
 if (require.main === module) {

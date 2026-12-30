@@ -4,6 +4,7 @@ const { generateToken } = require('../middleware/auth');
 const {
   ROLES,
   EXPERIENCE_LEVELS,
+  AppError,
   isNonEmptyString,
   isValidEmail,
   normalizeEmail,
@@ -136,6 +137,22 @@ exports.login = async (req, res, next) => {
       });
     }
 
+    if (email.length > 254) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email must be at most 254 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (password.length > 128) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at most 128 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
     const normalizedEmail = normalizeEmail(email);
     const user = await User.findOne({ email: normalizedEmail }).select('+password');
 
@@ -186,7 +203,10 @@ exports.getMe = async (req, res) => {
  */
 exports.logout = async (req, res, next) => {
   try {
-    await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } });
+    await User.findByIdAndUpdate(
+      req.user._id,
+      [{ $set: { tokenVersion: { $add: [{ $ifNull: ['$tokenVersion', 0] }, 1] } } }]
+    );
     return res.json({
       success: true,
       message: 'Logged out successfully',
@@ -289,6 +309,14 @@ exports.changePassword = async (req, res, next) => {
       });
     }
 
+    if (currentPassword.length > 128) {
+      return res.status(400).json({
+        success: false,
+        message: 'Current password must be at most 128 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
     if (newPassword.length < 8 || newPassword.length > 128) {
       return res.status(400).json({
         success: false,
@@ -323,16 +351,43 @@ exports.changePassword = async (req, res, next) => {
       });
     }
 
-    user.password = newPassword;
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-    await user.save();
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+    const expectedTokenVersion = req.user.tokenVersion || 0;
+    const tokenVersionFilter =
+      expectedTokenVersion === 0
+        ? { tokenVersion: { $in: [0, null] } }
+        : { tokenVersion: expectedTokenVersion };
+    const passwordUpdate =
+      expectedTokenVersion === 0
+        ? { $set: { password: hashedPassword, tokenVersion: 1 } }
+        : { $set: { password: hashedPassword }, $inc: { tokenVersion: 1 } };
 
-    const token = generateToken(user._id, user.tokenVersion);
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: req.user._id,
+        password: user.password,
+        ...tokenVersionFilter,
+      },
+      passwordUpdate,
+      { new: true }
+    );
+
+    if (!updatedUser) {
+      return next(
+        new AppError(
+          'Session or password changed concurrently. Please sign in again.',
+          409,
+          'CONFLICT'
+        )
+      );
+    }
+
+    const token = generateToken(updatedUser._id, updatedUser.tokenVersion);
 
     return res.json({
       success: true,
       token,
-      user: serializeUser(user),
+      user: serializeUser(updatedUser),
       message: 'Password updated successfully',
     });
   } catch (error) {

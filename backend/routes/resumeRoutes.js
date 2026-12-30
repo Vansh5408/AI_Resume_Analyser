@@ -1,3 +1,4 @@
+const path = require('path');
 const express = require('express');
 const multer = require('multer');
 const router = express.Router();
@@ -19,7 +20,9 @@ const { AppError } = require('../utils/constants');
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
-  if (file.mimetype === 'application/pdf') {
+  const mime = typeof file.mimetype === 'string' ? file.mimetype.toLowerCase() : '';
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (mime === 'application/pdf' && ext === '.pdf') {
     cb(null, true);
   } else {
     cb(new AppError('Only PDF files are allowed', 400, 'INVALID_FILE_TYPE'), false);
@@ -37,7 +40,25 @@ const upload = multer({
   },
 });
 
-router.post('/analyze', protect, aiLimiter, upload.single('resume'), analyzeResume);
+const uploadSingleResume = (req, res, next) => {
+  upload.single('resume')(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof AppError || err.name === 'MulterError') {
+      return next(err);
+    }
+    if (
+      err instanceof Error &&
+      /multipart|boundary|part header|unexpected end of form|terminated early|field name/i.test(
+        err.message || ''
+      )
+    ) {
+      return next(new AppError('Invalid multipart upload payload.', 400, 'INVALID_MULTIPART'));
+    }
+    return next(err);
+  });
+};
+
+router.post('/analyze', protect, aiLimiter, uploadSingleResume, analyzeResume);
 router.post('/improve', protect, aiLimiter, improveResume);
 router.get('/history', protect, getHistory);
 router.post('/:id/rescore', protect, rescoreResume);

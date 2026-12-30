@@ -37,14 +37,44 @@ const connectDB = async () => {
     throw new Error('MONGODB_URI environment variable is missing or empty');
   }
 
+  const trimmed = uri.trim();
+  if (!/^mongodb(\+srv)?:\/\//i.test(trimmed)) {
+    throw new Error('MONGODB_URI must start with mongodb:// or mongodb+srv://');
+  }
+
+  let dbName = '';
+  try {
+    const parsed = new URL(trimmed);
+    dbName = parsed.pathname.replace(/^\/+/, '');
+  } catch {
+    // Multi-host mongodb:// replica-set URIs may fail WHATWG URL parsing.
+    if (/^mongodb\+srv:\/\//i.test(trimmed)) {
+      throw new Error('MONGODB_URI is not a valid mongodb+srv:// URL');
+    }
+    const withoutScheme = trimmed.slice('mongodb://'.length);
+    const queryIdx = withoutScheme.indexOf('?');
+    const pathAndHost = queryIdx === -1 ? withoutScheme : withoutScheme.slice(0, queryIdx);
+    const slashIdx = pathAndHost.indexOf('/');
+    if (slashIdx !== -1) {
+      dbName = pathAndHost.slice(slashIdx + 1).replace(/^\/+/, '');
+    }
+  }
+
+  if (!dbName) {
+    console.warn(
+      'WARNING: MONGODB_URI does not specify a database name; MongoDB will default to the "test" database.'
+    );
+  }
+
   attachListeners();
 
-  const conn = await mongoose.connect(uri.trim(), {
+  const conn = await mongoose.connect(trimmed, {
+    connectTimeoutMS: 10000,
     serverSelectionTimeoutMS: 10000,
     socketTimeoutMS: 45000,
   });
 
-  console.log(`MongoDB Connected: ${conn.connection.host}`);
+  console.log(`MongoDB Connected: ${conn.connection.host}/${conn.connection.name}`);
   return conn;
 };
 
