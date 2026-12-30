@@ -9,14 +9,18 @@ const {
   changePassword,
 } = require('../controllers/authController');
 const { protect } = require('../middleware/auth');
-const { authLimiter } = require('../middleware/rateLimiters');
+const {
+  loginLimiter,
+  registerLimiter,
+  passwordChangeLimiter,
+} = require('../middleware/rateLimiters');
 
-// Apply strict auth rate limit ONLY to credential endpoints (never /me)
-router.post('/register', authLimiter, register);
-router.post('/login', authLimiter, login);
+// Apply dedicated rate limiters ONLY to credential endpoints (never /me)
+router.post('/register', registerLimiter, register);
+router.post('/login', loginLimiter, login);
 router.get('/me', protect, getMe);
 router.post('/logout', protect, logout);
 router.patch('/profile', protect, updateProfile);
-router.patch('/password', authLimiter, protect, changePassword);
+router.patch('/password', protect, passwordChangeLimiter, changePassword);
 
 module.exports = router;

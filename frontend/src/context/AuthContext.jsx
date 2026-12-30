@@ -75,12 +75,15 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     const handleStorage = (event) => {
       if (event.key !== TOKEN_KEY) return;
-      if (!event.newValue) {
+      const nextToken = getStoredToken();
+      if (!nextToken) {
         setToken(null);
         setUser(null);
         setLoading(false);
-      } else if (event.newValue !== token) {
-        setToken(event.newValue);
+      } else if (nextToken !== token) {
+        setUser(null);
+        setLoading(true);
+        setToken(nextToken);
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -136,8 +139,11 @@ export function AuthProvider({ children }) {
           {},
           { headers: { Authorization: `Bearer ${activeToken}` } }
         );
-      } catch {
+      } catch (err) {
         // Session is already cleared locally
+        if (import.meta.env.DEV) {
+          console.warn('Server logout revocation failed:', err?.message || err);
+        }
       }
     }
   }, [clearSession]);

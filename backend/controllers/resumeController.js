@@ -1,8 +1,10 @@
 const mongoose = require('mongoose');
 const ResumeAnalysis = require('../models/ResumeAnalysis');
+const User = require('../models/User');
 const { extractTextFromPDF } = require('../utils/pdfParser');
 const { calculateATSScore } = require('../utils/atsScorer');
 const {
+  isAiConfigured,
   analyzeResumeWithAI,
   generateImprovedResume,
   generateCoverLetter,
@@ -14,8 +16,22 @@ const {
   escapeRegex,
   sanitizeFilename,
   sanitizeOriginalFilename,
+  sanitizeSingleLine,
+  redactSensitiveText,
+  consumeAiQuota,
+  createRequestAbortController,
   parsePagination,
 } = require('../utils/constants');
+
+const IMPROVE_LEASE_MS = 90 * 1000;
+
+function escapeMarkdownText(value) {
+  return String(value ?? '')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+}
 
 function parseLegacyAiAnalysis(raw) {
   if (!raw) return null;
@@ -64,18 +80,26 @@ function serializeAnalysis(doc, { includeText = false } = {}) {
     suggestions: doc.suggestions || [],
     aiAnalysis: parseLegacyAiAnalysis(doc.aiAnalysis),
     improvedVersion: doc.improvedVersion?.generatedAt ? doc.improvedVersion : null,
-    coverLetters: (doc.coverLetters || []).map((cl) => ({
-      _id: cl._id ? cl._id.toString() : undefined,
-      id: cl._id ? cl._id.toString() : undefined,
-      companyName: cl.companyName,
-      hiringManager: cl.hiringManager || '',
-      tone: cl.tone,
-      subjectLine: cl.subjectLine || '',
-      content: cl.content,
-      aiPowered: Boolean(cl.aiPowered),
-      usedFallback: Boolean(cl.usedFallback),
-      createdAt: cl.createdAt,
-    })),
+    coverLetters: (doc.coverLetters || [])
+      .slice()
+      .reverse()
+      .sort((a, b) => {
+        const ta = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return tb - ta;
+      })
+      .map((cl) => ({
+        _id: cl._id ? cl._id.toString() : undefined,
+        id: cl._id ? cl._id.toString() : undefined,
+        companyName: cl.companyName,
+        hiringManager: cl.hiringManager || '',
+        tone: cl.tone,
+        subjectLine: cl.subjectLine || '',
+        content: cl.content,
+        aiPowered: Boolean(cl.aiPowered),
+        usedFallback: Boolean(cl.usedFallback),
+        createdAt: cl.createdAt,
+      })),
     aiPowered: Boolean(doc.aiPowered),
     usedFallback: Boolean(doc.usedFallback),
     createdAt: doc.createdAt,
@@ -177,10 +201,10 @@ function buildFallbackCoverLetter({ analysis, companyName, hiringManager, tone, 
     body = `${greeting}\n\nI am writing to apply for the position advertised by ${companyName}. My background directly supports the priorities outlined in your job description, particularly in ${skillPhrase}.\n\nAcross my previous roles and projects, I have consistently prioritized clear execution, reliable technical quality, and collaborative problem-solving. Reviewing your role requirements highlighted clear alignment between the capabilities I bring and the outcomes your team seeks to achieve.\n\nI would appreciate the opportunity to discuss how my experience can contribute to ${companyName}. Thank you for your time and consideration.\n\nSincerely,\n${signOffName}`;
   }
 
-  const subjectLine = `Application for Open Role at ${companyName} — ${signOffName}`
-    .replace(/[\r\n]+/g, ' ')
-    .trim()
-    .slice(0, 200);
+  const subjectLine = sanitizeSingleLine(
+    `Application for Open Role at ${companyName} — ${signOffName}`,
+    200
+  );
 
   return {
     subjectLine,
@@ -221,7 +245,19 @@ exports.analyzeResume = async (req, res, next) => {
       });
     }
 
-    const resumeText = await extractTextFromPDF(req.file.buffer);
+    let resumeText;
+    try {
+      resumeText = await extractTextFromPDF(req.file.buffer);
+    } catch (pdfError) {
+      if (pdfError?.code === 'PDF_BUSY' || pdfError?.statusCode === 503 || pdfError?.status === 503) {
+        return res.status(503).json({
+          success: false,
+          message: pdfError.message || 'PDF parser is busy right now. Please try again shortly.',
+          code: 'PDF_BUSY',
+        });
+      }
+      throw pdfError;
+    }
     const trimmedResumeText = typeof resumeText === 'string' ? resumeText.trim() : '';
     if (!trimmedResumeText || trimmedResumeText.length < 50) {
       return res.status(400).json({
@@ -239,12 +275,35 @@ exports.analyzeResume = async (req, res, next) => {
     let aiPowered = false;
     let usedFallback = false;
 
+    if (isAiConfigured()) {
+      const allowed = await consumeAiQuota(User, req.user._id);
+      if (!allowed) {
+        return res.status(429).json({
+          success: false,
+          message: 'Daily AI usage quota exceeded. Please try again tomorrow.',
+          code: 'AI_DAILY_QUOTA_EXCEEDED',
+        });
+      }
+    }
+
+    const { controller: abortController, cleanup: cleanupAbort } = createRequestAbortController(res);
     try {
-      aiAnalysis = await analyzeResumeWithAI(cappedResumeText, trimmedJD);
+      aiAnalysis = await analyzeResumeWithAI(cappedResumeText, trimmedJD, {
+        userId: req.user._id,
+        signal: abortController.signal,
+      });
       aiPowered = true;
     } catch (aiError) {
+      if (abortController.signal.aborted) {
+        return undefined;
+      }
       usedFallback = true;
-      console.warn('AI resume analysis unavailable (using algorithmic scoring):', aiError.message);
+      console.warn(
+        'AI resume analysis unavailable (using algorithmic scoring):',
+        redactSensitiveText(aiError?.message)
+      );
+    } finally {
+      cleanupAbort();
     }
 
     const suggestions = [];
@@ -339,6 +398,7 @@ exports.getHistory = async (req, res, next) => {
               $ne: [{ $ifNull: ['$improvedVersion.generatedAt', null] }, null],
             },
             aiPowered: { $ifNull: ['$aiPowered', false] },
+            usedFallback: { $ifNull: ['$usedFallback', false] },
             createdAt: 1,
           },
         },
@@ -360,6 +420,7 @@ exports.getHistory = async (req, res, next) => {
         hasImprovedVersion: Boolean(row.hasImprovedVersion),
         coverLetterCount: row.coverLetterCount ?? 0,
         aiPowered: Boolean(row.aiPowered),
+        usedFallback: Boolean(row.usedFallback),
         createdAt: row.createdAt,
       };
     });
@@ -504,53 +565,121 @@ exports.improveResume = async (req, res, next) => {
       });
     }
 
-    let improved;
-    let aiPowered = false;
-    let usedFallback = false;
+    const now = new Date();
+    const staleBefore = new Date(now.getTime() - IMPROVE_LEASE_MS);
+    const claimed = await ResumeAnalysis.findOneAndUpdate(
+      {
+        _id: analysis._id,
+        userId: req.user._id,
+        $or: [
+          { improvingAt: null },
+          { improvingAt: { $exists: false } },
+          { improvingAt: { $lte: staleBefore } },
+        ],
+      },
+      { $set: { improvingAt: now } },
+      { new: true, projection: { _id: 1 } }
+    ).lean();
 
-    try {
-      improved = await generateImprovedResume(analysis.resumeText, analysis.jobDescription);
-      aiPowered = true;
-    } catch (aiError) {
-      usedFallback = true;
-      console.warn('AI improve unavailable (using rule-based fallback):', aiError.message);
-      improved = buildFallbackImprovedResume(analysis);
-    }
-
-    const savedVersion = {
-      improvedSummary: improved.improvedSummary || '',
-      improvedBulletPoints: improved.improvedBulletPoints || [],
-      suggestedSkillsSection: improved.suggestedSkillsSection || [],
-      additionalSections: improved.additionalSections || [],
-      overallTips: improved.overallTips || '',
-      generatedAt: new Date(),
-      aiPowered,
-      usedFallback,
-    };
-
-    const updated = await ResumeAnalysis.findOneAndUpdate(
-      { _id: analysis._id, userId: req.user._id },
-      { $set: { improvedVersion: savedVersion } },
-      { new: true, runValidators: true }
-    )
-      .select('_id')
-      .lean();
-
-    if (!updated) {
-      return res.status(404).json({
+    if (!claimed) {
+      return res.status(409).json({
         success: false,
-        message: 'Analysis not found',
-        code: 'NOT_FOUND',
+        message: 'An improvement request is already in progress for this analysis. Please wait.',
+        code: 'IMPROVEMENT_IN_PROGRESS',
       });
     }
 
-    return res.json({
-      success: true,
-      data: {
-        ...savedVersion,
-        cached: false,
-      },
-    });
+    let leaseCleared = false;
+    try {
+      if (isAiConfigured()) {
+        const allowed = await consumeAiQuota(User, req.user._id);
+        if (!allowed) {
+          return res.status(429).json({
+            success: false,
+            message: 'Daily AI usage quota exceeded. Please try again tomorrow.',
+            code: 'AI_DAILY_QUOTA_EXCEEDED',
+          });
+        }
+      }
+
+      let improved;
+      let aiPowered = false;
+      let usedFallback = false;
+
+      const { controller: abortController, cleanup: cleanupAbort } = createRequestAbortController(res);
+      try {
+        improved = await generateImprovedResume(analysis.resumeText, analysis.jobDescription, {
+          userId: req.user._id,
+          signal: abortController.signal,
+        });
+        aiPowered = true;
+      } catch (aiError) {
+        if (abortController.signal.aborted) {
+          return undefined;
+        }
+        usedFallback = true;
+        console.warn(
+          'AI improve unavailable (using rule-based fallback):',
+          redactSensitiveText(aiError?.message)
+        );
+        improved = buildFallbackImprovedResume(analysis);
+      } finally {
+        cleanupAbort();
+      }
+
+      const savedVersion = {
+        improvedSummary: improved.improvedSummary || '',
+        improvedBulletPoints: improved.improvedBulletPoints || [],
+        suggestedSkillsSection: improved.suggestedSkillsSection || [],
+        additionalSections: improved.additionalSections || [],
+        overallTips: improved.overallTips || '',
+        generatedAt: new Date(),
+        aiPowered,
+        usedFallback,
+      };
+
+      const updated = await ResumeAnalysis.findOneAndUpdate(
+        { _id: analysis._id, userId: req.user._id, improvingAt: now },
+        { $set: { improvedVersion: savedVersion, improvingAt: null } },
+        { new: true, runValidators: true }
+      )
+        .select('_id')
+        .lean();
+
+      if (!updated) {
+        const exists = await ResumeAnalysis.findOne({ _id: analysis._id, userId: req.user._id })
+          .select('_id')
+          .lean();
+        if (!exists) {
+          return res.status(404).json({
+            success: false,
+            message: 'Analysis not found',
+            code: 'NOT_FOUND',
+          });
+        }
+        return res.status(409).json({
+          success: false,
+          message: 'Improvement lease expired while processing. Please retry.',
+          code: 'CONFLICT',
+        });
+      }
+
+      leaseCleared = true;
+      return res.json({
+        success: true,
+        data: {
+          ...savedVersion,
+          cached: false,
+        },
+      });
+    } finally {
+      if (!leaseCleared) {
+        await ResumeAnalysis.updateOne(
+          { _id: analysis._id, userId: req.user._id, improvingAt: now },
+          { $set: { improvingAt: null } }
+        ).catch(() => {});
+      }
+    }
   } catch (error) {
     return next(error);
   }
@@ -689,12 +818,34 @@ exports.generateCoverLetterHandler = async (req, res, next) => {
       });
     }
 
-    const cleanCompany = companyName.trim();
-    const cleanManager = hiringManager.trim();
+    const cleanCompany = sanitizeSingleLine(companyName, 120);
+    const cleanManager = sanitizeSingleLine(hiringManager, 120);
+    const cleanCandidate = sanitizeSingleLine(req.user.name, 80);
+
+    if (!cleanCompany) {
+      return res.status(400).json({
+        success: false,
+        message: 'Company name is required (max 120 characters)',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (isAiConfigured()) {
+      const allowed = await consumeAiQuota(User, req.user._id);
+      if (!allowed) {
+        return res.status(429).json({
+          success: false,
+          message: 'Daily AI usage quota exceeded. Please try again tomorrow.',
+          code: 'AI_DAILY_QUOTA_EXCEEDED',
+        });
+      }
+    }
+
     let letter;
     let aiPowered = false;
     let usedFallback = false;
 
+    const { controller: abortController, cleanup: cleanupAbort } = createRequestAbortController(res);
     try {
       letter = await generateCoverLetter({
         resumeText: analysis.resumeText,
@@ -702,29 +853,39 @@ exports.generateCoverLetterHandler = async (req, res, next) => {
         companyName: cleanCompany,
         hiringManager: cleanManager,
         tone,
-        candidateName: req.user.name,
+        candidateName: cleanCandidate,
+        userId: req.user._id,
+        signal: abortController.signal,
       });
       if (!letter.content) {
         throw new Error('Empty cover letter generated');
       }
       aiPowered = true;
     } catch (aiError) {
+      if (abortController.signal.aborted) {
+        return undefined;
+      }
       usedFallback = true;
-      console.warn('AI cover letter unavailable (using template fallback):', aiError.message);
+      console.warn(
+        'AI cover letter unavailable (using template fallback):',
+        redactSensitiveText(aiError?.message)
+      );
       letter = buildFallbackCoverLetter({
         analysis,
         companyName: cleanCompany,
         hiringManager: cleanManager,
         tone,
-        candidateName: req.user.name,
+        candidateName: cleanCandidate,
       });
+    } finally {
+      cleanupAbort();
     }
 
     const newLetter = {
       companyName: cleanCompany,
       hiringManager: cleanManager,
       tone,
-      subjectLine: letter.subjectLine,
+      subjectLine: sanitizeSingleLine(letter.subjectLine, 200),
       content: letter.content,
       aiPowered,
       usedFallback,
@@ -840,10 +1001,27 @@ exports.exportAnalysis = async (req, res, next) => {
         ? createdDate.toISOString()
         : 'N/A';
 
+    const isPlainText = normalizedFormat === 'txt';
+    const formatMeta = (val, maxLen) => {
+      const single = sanitizeSingleLine(String(val ?? ''), maxLen);
+      return isPlainText ? single : escapeMarkdownText(single);
+    };
+    const formatProse = (val) => (isPlainText ? String(val ?? '') : escapeMarkdownText(val));
+
+    const matchedText = data.matchedKeywords.length
+      ? data.matchedKeywords.map((kw) => formatMeta(kw, 100)).join(', ')
+      : '_None_';
+    const missingText = data.missingKeywords.length
+      ? data.missingKeywords.map((kw) => formatMeta(kw, 100)).join(', ')
+      : '_None_';
+    const suggestionLines = data.suggestions.length
+      ? data.suggestions.map((s) => `- ${formatMeta(s, 500)}`)
+      : ['_None_'];
+
     const markdownLines = [
       `# ATS Resume Analysis Report`,
       ``,
-      `- **File:** ${data.fileName}`,
+      `- **File:** ${formatMeta(data.fileName, 180)}`,
       `- **Date:** ${formattedDate}`,
       `- **Mode:** ${data.aiPowered ? 'Live AI + Algorithmic' : 'Algorithmic Scoring (Fallback)'}`,
       ``,
@@ -860,20 +1038,20 @@ exports.exportAnalysis = async (req, res, next) => {
       sectionsList,
       ``,
       `## Matched Keywords (${data.matchedKeywords.length})`,
-      data.matchedKeywords.length ? data.matchedKeywords.join(', ') : '_None_',
+      matchedText,
       ``,
       `## Missing Keywords (${data.missingKeywords.length})`,
-      data.missingKeywords.length ? data.missingKeywords.join(', ') : '_None_',
+      missingText,
       ``,
       `## Actionable Suggestions`,
-      ...(data.suggestions.length ? data.suggestions.map((s) => `- ${s}`) : ['_None_']),
+      ...suggestionLines,
     ];
 
     if (data.aiAnalysis?.overallAssessment) {
       markdownLines.push(
         ``,
         `## AI Overall Assessment`,
-        data.aiAnalysis.overallAssessment
+        formatProse(data.aiAnalysis.overallAssessment)
       );
     }
 
@@ -881,7 +1059,7 @@ exports.exportAnalysis = async (req, res, next) => {
       markdownLines.push(
         ``,
         `## Improved Professional Summary`,
-        data.improvedVersion.improvedSummary
+        formatProse(data.improvedVersion.improvedSummary)
       );
     }
 

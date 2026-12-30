@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage } from '../services/api';
+import { WORKSPACE_PREFIXES } from '../constants/options';
 import BrandMark from '../components/BrandMark';
 import ScoreRing from '../components/ScoreRing';
 import Spinner from '../components/Spinner';
@@ -39,10 +40,14 @@ export default function Login() {
   const location = useLocation();
 
   const rawFrom = location.state?.from?.pathname;
-  const returnTo =
-    typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//') && !rawFrom.includes('\\')
-      ? rawFrom
-      : '/dashboard';
+  const isSafeReturnPath =
+    typeof rawFrom === 'string' &&
+    rawFrom.startsWith('/') &&
+    !rawFrom.startsWith('//') &&
+    !rawFrom.includes('\\') &&
+    !/[\u0000-\u001f\u007f]/.test(rawFrom) &&
+    WORKSPACE_PREFIXES.some((prefix) => rawFrom === prefix || rawFrom.startsWith(`${prefix}/`));
+  const returnTo = isSafeReturnPath ? rawFrom : '/dashboard';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -203,6 +208,7 @@ export default function Login() {
                   id="login-email"
                   type="email"
                   autoComplete="email"
+                  maxLength={254}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
@@ -222,6 +228,7 @@ export default function Login() {
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  maxLength={128}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"

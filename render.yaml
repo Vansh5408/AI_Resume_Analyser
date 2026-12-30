@@ -11,10 +11,15 @@ services:
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /api/health
+    # Gate auto-deploys on CI checks in the Render dashboard ("After CI Checks Pass")
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET

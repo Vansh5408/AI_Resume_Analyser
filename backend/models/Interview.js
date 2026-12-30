@@ -15,7 +15,7 @@ const questionSchema = new mongoose.Schema({
   },
   expectedTopics: { type: [String], default: [] },
   timeLimit: { type: Number, min: 30, max: 900, default: 180 },
-  answer: { type: String, default: '', maxlength: 10000 },
+  answer: { type: String, default: '', maxlength: 12000 },
   score: { type: Number, min: 0, max: 10, default: 0 },
   feedback: { type: String, default: '', maxlength: 4000 },
   idealAnswerPoints: { type: [String], default: [] },
@@ -24,12 +24,26 @@ const questionSchema = new mongoose.Schema({
   timeSpent: { type: Number, min: 0, max: 3600, default: 0 },
   aiPowered: { type: Boolean, default: false },
   usedFallback: { type: Boolean, default: false },
+  evaluatingAt: { type: Date, default: null, select: false },
   evaluation: {
     accuracy: { type: Number, min: 0, max: 10, default: 0 },
     clarity: { type: Number, min: 0, max: 10, default: 0 },
     confidence: { type: Number, min: 0, max: 10, default: 0 },
     completeness: { type: Number, min: 0, max: 10, default: 0 },
     depth: { type: Number, min: 0, max: 10, default: 0 },
+  },
+}, {
+  toJSON: {
+    transform(_doc, ret) {
+      delete ret.evaluatingAt;
+      return ret;
+    },
+  },
+  toObject: {
+    transform(_doc, ret) {
+      delete ret.evaluatingAt;
+      return ret;
+    },
   },
 });
 

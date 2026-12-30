@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
 const Interview = require('../models/Interview');
 const ResumeAnalysis = require('../models/ResumeAnalysis');
-const { generateInterviewQuestions, evaluateAnswer } = require('../utils/openai');
+const User = require('../models/User');
+const { isAiConfigured, generateInterviewQuestions, evaluateAnswer } = require('../utils/openai');
 const {
   ROLES,
   EXPERIENCE_LEVELS,
@@ -11,8 +12,13 @@ const {
   clampScore,
   clampNumber,
   parsePagination,
+  redactSensitiveText,
+  consumeAiQuota,
+  createRequestAbortController,
   buildOverallFeedback,
 } = require('../utils/constants');
+
+const EVALUATE_LEASE_MS = 90 * 1000;
 
 const ANSWERED_COUNT_EXPR = {
   $size: {
@@ -212,20 +218,42 @@ exports.startInterview = async (req, res, next) => {
 
     const mode = resumeContext ? 'resume-tailored' : 'standard';
 
+    if (isAiConfigured()) {
+      const allowed = await consumeAiQuota(User, req.user._id);
+      if (!allowed) {
+        return res.status(429).json({
+          success: false,
+          message: 'Daily AI usage quota exceeded. Please try again tomorrow.',
+          code: 'AI_DAILY_QUOTA_EXCEEDED',
+        });
+      }
+    }
+
     let questions;
     let aiPowered = false;
     let usedFallback = false;
 
+    const { controller: abortController, cleanup: cleanupAbort } = createRequestAbortController(res);
     try {
       questions = await generateInterviewQuestions(role, experienceLevel, parsedCount, {
         focus,
         resumeContext,
+        userId: req.user._id,
+        signal: abortController.signal,
       });
       if (questions && questions.length > 0) {
         aiPowered = true;
       }
     } catch (aiError) {
-      console.warn('AI question generation unavailable (using curated fallback):', aiError.message);
+      if (abortController.signal.aborted) {
+        return undefined;
+      }
+      console.warn(
+        'AI question generation unavailable (using curated fallback):',
+        redactSensitiveText(aiError?.message)
+      );
+    } finally {
+      cleanupAbort();
     }
 
     const validAiQuestions = Array.isArray(questions)
@@ -397,83 +425,214 @@ exports.evaluateInterviewAnswer = async (req, res, next) => {
       });
     }
 
-    let rawEval;
-    let aiPowered = false;
-    let usedFallback = false;
+    const now = new Date();
+    const staleBefore = new Date(now.getTime() - EVALUATE_LEASE_MS);
+    const questionObjectId = new mongoose.Types.ObjectId(questionId);
 
-    try {
-      rawEval = await evaluateAnswer(
-        targetQuestion.question,
-        trimmedAnswer,
-        interview.role,
-        interview.experienceLevel
-      );
-      aiPowered = true;
-    } catch (aiError) {
-      usedFallback = true;
-      console.warn('AI evaluation unavailable (using heuristic fallback):', aiError.message);
-      rawEval = buildFallbackEvaluation(trimmedAnswer, targetQuestion.question);
-    }
-
-    // Never use `|| 5` — legitimate 0 scores must be preserved!
-    const score = clampScore(rawEval.score, 5, 10);
-    const accuracy = clampScore(rawEval.accuracy, score, 10);
-    const clarity = clampScore(rawEval.clarity, score, 10);
-    const confidence = clampScore(rawEval.confidence, score, 10);
-    const completeness = clampScore(rawEval.completeness, score, 10);
-    const depth = clampScore(rawEval.depth, score, 10);
-    const feedback = typeof rawEval.feedback === 'string' ? rawEval.feedback.slice(0, 4000) : '';
-    const idealAnswerPoints = Array.isArray(rawEval.idealAnswerPoints) ? rawEval.idealAnswerPoints.slice(0, 8) : [];
-    const improvementTips = Array.isArray(rawEval.improvementTips) ? rawEval.improvementTips.slice(0, 8) : [];
-    const sampleAnswer = typeof rawEval.sampleAnswer === 'string' ? rawEval.sampleAnswer.slice(0, 3000) : '';
-
-    const questionUpdate = {
-      'questions.$.answer': trimmedAnswer,
-      'questions.$.timeSpent': safeTimeSpent,
-      'questions.$.score': score,
-      'questions.$.feedback': feedback,
-      'questions.$.idealAnswerPoints': idealAnswerPoints,
-      'questions.$.improvementTips': improvementTips,
-      'questions.$.sampleAnswer': sampleAnswer,
-      'questions.$.aiPowered': aiPowered,
-      'questions.$.usedFallback': usedFallback,
-      'questions.$.evaluation': {
-        accuracy,
-        clarity,
-        confidence,
-        completeness,
-        depth,
-      },
-    };
-    if (usedFallback) {
-      questionUpdate.usedFallback = true;
-    }
-
-    // Atomic positional update prevents concurrent /evaluate calls from clobbering each other
-    const updated = await Interview.findOneAndUpdate(
+    // Atomically claim an evaluation lease so concurrent submissions don't trigger duplicate OpenAI calls
+    const claimed = await Interview.findOneAndUpdate(
       {
         _id: interviewId,
         userId: req.user._id,
         status: 'in-progress',
         questions: {
           $elemMatch: {
-            _id: new mongoose.Types.ObjectId(questionId),
-            $or: [{ answer: '' }, { answer: { $exists: false } }],
+            _id: questionObjectId,
+            $and: [
+              { $or: [{ answer: '' }, { answer: { $exists: false } }] },
+              {
+                $or: [
+                  { evaluatingAt: null },
+                  { evaluatingAt: { $exists: false } },
+                  { evaluatingAt: { $lte: staleBefore } },
+                ],
+              },
+            ],
           },
         },
       },
-      {
-        $set: questionUpdate,
-      },
-      { new: true }
-    );
+      { $set: { 'questions.$.evaluatingAt': now } },
+      { new: true, projection: { _id: 1 } }
+    ).lean();
 
-    if (!updated) {
+    if (!claimed) {
+      const latest = await Interview.findOne({ _id: interviewId, userId: req.user._id })
+        .select('status questions._id questions.answer')
+        .lean();
+      if (!latest) {
+        return res.status(404).json({
+          success: false,
+          message: 'Interview not found',
+          code: 'NOT_FOUND',
+        });
+      }
+      if (latest.status === 'completed') {
+        return res.status(409).json({
+          success: false,
+          message: 'This interview is already completed and cannot be modified',
+          code: 'INTERVIEW_COMPLETED',
+        });
+      }
+      const latestQ = (latest.questions || []).find((q) => q._id.toString() === questionId);
+      if (!latestQ) {
+        return res.status(404).json({
+          success: false,
+          message: 'Question not found',
+          code: 'NOT_FOUND',
+        });
+      }
+      if (latestQ.answer && latestQ.answer.trim().length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: 'This question has already been evaluated',
+          code: 'ALREADY_ANSWERED',
+        });
+      }
       return res.status(409).json({
         success: false,
-        message: 'Question was already submitted or interview was closed',
-        code: 'CONFLICT',
+        message: 'This question is currently being evaluated. Please wait.',
+        code: 'EVALUATION_IN_PROGRESS',
       });
+    }
+
+    let leaseCleared = false;
+    let updated;
+    let score;
+    let accuracy;
+    let clarity;
+    let confidence;
+    let completeness;
+    let depth;
+    let feedback;
+    let idealAnswerPoints;
+    let improvementTips;
+    let sampleAnswer;
+    let aiPowered = false;
+    let usedFallback = false;
+
+    try {
+      if (isAiConfigured()) {
+        const allowed = await consumeAiQuota(User, req.user._id);
+        if (!allowed) {
+          return res.status(429).json({
+            success: false,
+            message: 'Daily AI usage quota exceeded. Please try again tomorrow.',
+            code: 'AI_DAILY_QUOTA_EXCEEDED',
+          });
+        }
+      }
+
+      let rawEval;
+      const { controller: abortController, cleanup: cleanupAbort } = createRequestAbortController(res);
+      try {
+        rawEval = await evaluateAnswer(
+          targetQuestion.question,
+          trimmedAnswer,
+          interview.role,
+          interview.experienceLevel,
+          {
+            userId: req.user._id,
+            signal: abortController.signal,
+          }
+        );
+        aiPowered = true;
+      } catch (aiError) {
+        if (abortController.signal.aborted) {
+          return undefined;
+        }
+        usedFallback = true;
+        console.warn(
+          'AI evaluation unavailable (using heuristic fallback):',
+          redactSensitiveText(aiError?.message)
+        );
+        rawEval = buildFallbackEvaluation(trimmedAnswer, targetQuestion.question);
+      } finally {
+        cleanupAbort();
+      }
+
+      // Never use `|| 5` — legitimate 0 scores must be preserved!
+      score = clampScore(rawEval.score, 5, 10);
+      accuracy = clampScore(rawEval.accuracy, score, 10);
+      clarity = clampScore(rawEval.clarity, score, 10);
+      confidence = clampScore(rawEval.confidence, score, 10);
+      completeness = clampScore(rawEval.completeness, score, 10);
+      depth = clampScore(rawEval.depth, score, 10);
+      feedback = typeof rawEval.feedback === 'string' ? rawEval.feedback.slice(0, 4000) : '';
+      idealAnswerPoints = Array.isArray(rawEval.idealAnswerPoints)
+        ? rawEval.idealAnswerPoints.slice(0, 8)
+        : [];
+      improvementTips = Array.isArray(rawEval.improvementTips)
+        ? rawEval.improvementTips.slice(0, 8)
+        : [];
+      sampleAnswer = typeof rawEval.sampleAnswer === 'string' ? rawEval.sampleAnswer.slice(0, 3000) : '';
+
+      const questionUpdate = {
+        'questions.$.answer': trimmedAnswer,
+        'questions.$.timeSpent': safeTimeSpent,
+        'questions.$.score': score,
+        'questions.$.feedback': feedback,
+        'questions.$.idealAnswerPoints': idealAnswerPoints,
+        'questions.$.improvementTips': improvementTips,
+        'questions.$.sampleAnswer': sampleAnswer,
+        'questions.$.aiPowered': aiPowered,
+        'questions.$.usedFallback': usedFallback,
+        'questions.$.evaluatingAt': null,
+        'questions.$.evaluation': {
+          accuracy,
+          clarity,
+          confidence,
+          completeness,
+          depth,
+        },
+      };
+      if (usedFallback) {
+        questionUpdate.usedFallback = true;
+      }
+
+      // Atomic positional update prevents concurrent /evaluate calls from clobbering each other
+      updated = await Interview.findOneAndUpdate(
+        {
+          _id: interviewId,
+          userId: req.user._id,
+          status: 'in-progress',
+          questions: {
+            $elemMatch: {
+              _id: questionObjectId,
+              evaluatingAt: now,
+              $or: [{ answer: '' }, { answer: { $exists: false } }],
+            },
+          },
+        },
+        {
+          $set: questionUpdate,
+        },
+        { new: true }
+      );
+
+      if (!updated) {
+        return res.status(409).json({
+          success: false,
+          message: 'Question was already submitted or interview was closed',
+          code: 'CONFLICT',
+        });
+      }
+      leaseCleared = true;
+    } finally {
+      if (!leaseCleared) {
+        await Interview.updateOne(
+          {
+            _id: interviewId,
+            userId: req.user._id,
+            questions: {
+              $elemMatch: {
+                _id: questionObjectId,
+                evaluatingAt: now,
+              },
+            },
+          },
+          { $set: { 'questions.$.evaluatingAt': null } }
+        ).catch(() => {});
+      }
     }
 
     const totalQuestions = updated.questions.length;

@@ -22,7 +22,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { getApiErrorMessage } from '../services/api';
-import { ROLES, LEVELS, formatDate, getPasswordStrength } from '../constants/options';
+import { ROLES, LEVELS, formatDate, getPasswordStrength, getUtf8ByteLength } from '../constants/options';
 import Spinner from '../components/Spinner';
 import ErrorBanner from '../components/ErrorBanner';
 import PageTransition from '../components/PageTransition';
@@ -203,6 +203,9 @@ export default function Profile() {
   }, [user]);
 
   const strength = getPasswordStrength(newPassword);
+  const newPasswordsMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
+  const newPasswordsMatch =
+    confirmPassword.length > 0 && newPassword === confirmPassword && newPassword.length >= 8;
 
   const completion = useMemo(() => {
     const items = [
@@ -228,8 +231,8 @@ export default function Profile() {
     try {
       await updateProfile({
         name: trimmedName,
-        targetRole: targetRole || null,
-        experienceLevel: experienceLevel || null,
+        targetRole: targetRole || '',
+        experienceLevel: experienceLevel || '',
       });
       toast.success('Profile updated!');
     } catch (err) {
@@ -251,6 +254,10 @@ export default function Profile() {
     }
     if (newPassword.length < 8) {
       setPasswordError('New password must be at least 8 characters.');
+      return;
+    }
+    if (getUtf8ByteLength(newPassword) > 72) {
+      setPasswordError('New password must be 72 bytes or fewer.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -463,6 +470,8 @@ export default function Profile() {
                   <input
                     id="profile-name"
                     type="text"
+                    autoComplete="name"
+                    maxLength={50}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     className="input-field"
@@ -635,6 +644,7 @@ export default function Profile() {
                     id="current-password"
                     type={showCurrentPassword ? 'text' : 'password'}
                     autoComplete="current-password"
+                    maxLength={128}
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
                     placeholder="Enter current password"
@@ -663,6 +673,7 @@ export default function Profile() {
                       id="new-password"
                       type={showNewPassword ? 'text' : 'password'}
                       autoComplete="new-password"
+                      maxLength={72}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       placeholder="New password"
@@ -690,13 +701,22 @@ export default function Profile() {
                       id="confirm-new-password"
                       type={showNewPassword ? 'text' : 'password'}
                       autoComplete="new-password"
+                      maxLength={72}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Re-enter new password"
-                      className="input-field pl-10"
+                      className="input-field pl-10 pr-10"
                       disabled={savingPassword}
                     />
+                    {newPasswordsMatch && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
                   </div>
+                  {newPasswordsMismatch && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                      New passwords do not match yet.
+                    </p>
+                  )}
                 </div>
               </div>
 

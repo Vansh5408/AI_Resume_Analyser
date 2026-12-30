@@ -13,7 +13,8 @@ const {
   exportAnalysis,
 } = require('../controllers/resumeController');
 const { protect } = require('../middleware/auth');
-const { aiLimiter } = require('../middleware/rateLimiters');
+const { aiLimiter, rescoreLimiter } = require('../middleware/rateLimiters');
+const { rejectDangerousKeys } = require('../middleware/security');
 const { AppError } = require('../utils/constants');
 
 // Memory storage avoids orphaned PII files on disk; controller verifies %PDF- magic bytes
@@ -36,6 +37,7 @@ const upload = multer({
     fileSize: 5 * 1024 * 1024, // 5MB max
     files: 1,
     fields: 5,
+    parts: 6,
     fieldSize: 64 * 1024, // 64KB max per text field (covers 15k-char JD)
   },
 });
@@ -58,10 +60,10 @@ const uploadSingleResume = (req, res, next) => {
   });
 };
 
-router.post('/analyze', protect, aiLimiter, uploadSingleResume, analyzeResume);
+router.post('/analyze', protect, aiLimiter, uploadSingleResume, rejectDangerousKeys, analyzeResume);
 router.post('/improve', protect, aiLimiter, improveResume);
 router.get('/history', protect, getHistory);
-router.post('/:id/rescore', protect, rescoreResume);
+router.post('/:id/rescore', protect, rescoreLimiter, rescoreResume);
 router.post('/:id/cover-letter', protect, aiLimiter, generateCoverLetterHandler);
 router.get('/:id/export', protect, exportAnalysis);
 router.get('/:id', protect, getAnalysis);

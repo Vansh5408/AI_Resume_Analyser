@@ -53,6 +53,7 @@ exports.getOverview = async (req, res, next) => {
       ResumeAnalysis.aggregate([
         { $match: resumeMatch },
         { $sort: { createdAt: -1 } },
+        { $limit: 200 },
         {
           $facet: {
             summary: [
@@ -104,6 +105,7 @@ exports.getOverview = async (req, res, next) => {
       Interview.aggregate([
         { $match: interviewMatch },
         { $sort: { createdAt: -1 } },
+        { $limit: 200 },
         {
           $facet: {
             counts: [

@@ -15,24 +15,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem('cf-theme');
-          var theme = stored === 'light' || stored === 'dark' ? stored : 'dark';
-          var root = document.documentElement;
-          root.classList.toggle('dark', theme === 'dark');
-          root.dataset.theme = theme;
-          root.style.colorScheme = theme;
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) {
-            meta.setAttribute('content', theme === 'dark' ? '#07090F' : '#F7F7FA');
-          }
-        } catch (e) {
-          document.documentElement.classList.add('dark');
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <title>AI CareerForge — Resume Analyzer &amp; Interview Simulator</title>
   </head>
   <body class="bg-canvas text-ink antialiased selection:bg-brand/25 selection:text-ink">

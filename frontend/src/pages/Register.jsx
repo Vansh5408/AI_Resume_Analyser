@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage } from '../services/api';
-import { ROLES, LEVELS, getPasswordStrength } from '../constants/options';
+import { ROLES, LEVELS, getPasswordStrength, getUtf8ByteLength } from '../constants/options';
 import BrandMark from '../components/BrandMark';
 import ScoreRing from '../components/ScoreRing';
 import Spinner from '../components/Spinner';
@@ -68,6 +68,10 @@ export default function Register() {
     }
     if (password.length < 8) {
       setError('Password must be at least 8 characters long.');
+      return;
+    }
+    if (getUtf8ByteLength(password) > 72) {
+      setError('Password must be 72 bytes or fewer.');
       return;
     }
     if (password !== confirmPassword) {
@@ -225,6 +229,7 @@ export default function Register() {
                     id="register-name"
                     type="text"
                     autoComplete="name"
+                    maxLength={50}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Jane Doe"
@@ -244,6 +249,7 @@ export default function Register() {
                     id="register-email"
                     type="email"
                     autoComplete="email"
+                    maxLength={254}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
@@ -319,6 +325,7 @@ export default function Register() {
                   id="register-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
+                  maxLength={72}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="At least 8 characters"
@@ -377,6 +384,7 @@ export default function Register() {
                   id="register-confirm"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
+                  maxLength={72}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter your password"

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mail,
@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api, { AI_REQUEST_TIMEOUT, getApiErrorMessage } from '../../services/api';
-import { COVER_LETTER_TONES, formatDate } from '../../constants/options';
+import { COVER_LETTER_TONES, formatDate, isValidObjectId } from '../../constants/options';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { downloadTextFile, sanitizeFilename } from '../../utils/download';
 import AiModeBadge from '../AiModeBadge';
@@ -28,10 +28,32 @@ export default function CoverLetterPanel({ analysisId, savedLetters = [], onLett
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [activeLetter, setActiveLetter] = useState(savedLetters[0] || null);
+  const activeAnalysisIdRef = useRef(analysisId);
+  const abortRef = useRef(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    activeAnalysisIdRef.current = analysisId;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setGenerating(false);
+    setError('');
+  }, [analysisId]);
 
   useEffect(() => {
     setActiveLetter(savedLetters[0] || null);
   }, [analysisId, savedLetters]);
+
+  useEffect(() => {
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+    };
+  }, []);
 
   const handleGenerate = async (e) => {
     e.preventDefault();
@@ -41,6 +63,18 @@ export default function CoverLetterPanel({ analysisId, savedLetters = [], onLett
       setError('Please enter the company name.');
       return;
     }
+    if (!isValidObjectId(analysisId)) {
+      setError('Invalid resume analysis reference.');
+      return;
+    }
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+    const targetAnalysisId = analysisId;
 
     setGenerating(true);
     try {
@@ -50,9 +84,17 @@ export default function CoverLetterPanel({ analysisId, savedLetters = [], onLett
       };
       if (hiringManager.trim()) payload.hiringManager = hiringManager.trim();
 
-      const res = await api.post(`/resume/${analysisId}/cover-letter`, payload, {
-        timeout: AI_REQUEST_TIMEOUT,
-      });
+      const res = await api.post(
+        `/resume/${encodeURIComponent(targetAnalysisId)}/cover-letter`,
+        payload,
+        {
+          timeout: AI_REQUEST_TIMEOUT,
+          signal: controller.signal,
+        }
+      );
+      if (reqId !== requestSeqRef.current || activeAnalysisIdRef.current !== targetAnalysisId) {
+        return;
+      }
       const letter = res.data?.data;
       if (letter) {
         setActiveLetter(letter);
@@ -60,11 +102,18 @@ export default function CoverLetterPanel({ analysisId, savedLetters = [], onLett
       }
       toast.success('Cover letter generated!');
     } catch (err) {
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
+      if (reqId !== requestSeqRef.current || activeAnalysisIdRef.current !== targetAnalysisId) {
+        return;
+      }
       const msg = getApiErrorMessage(err, 'Failed to generate cover letter.');
       setError(msg);
       toast.error(msg);
     } finally {
-      setGenerating(false);
+      if (reqId === requestSeqRef.current) {
+        abortRef.current = null;
+        setGenerating(false);
+      }
     }
   };
 
@@ -127,6 +176,7 @@ export default function CoverLetterPanel({ analysisId, savedLetters = [], onLett
                 <input
                   id="cl-company"
                   type="text"
+                  maxLength={120}
                   value={companyName}
                   onChange={(e) => setCompanyName(e.target.value)}
                   placeholder="e.g., Acme Corp"
@@ -146,6 +196,7 @@ export default function CoverLetterPanel({ analysisId, savedLetters = [], onLett
                 <input
                   id="cl-manager"
                   type="text"
+                  maxLength={120}
                   value={hiringManager}
                   onChange={(e) => setHiringManager(e.target.value)}
                   placeholder="e.g., Sarah Chen"

@@ -12,7 +12,9 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    console.error('Unhandled UI error:', error, info);
+    if (import.meta.env.DEV) {
+      console.error('Unhandled UI error:', error, info);
+    }
   }
 
   handleReload = () => {

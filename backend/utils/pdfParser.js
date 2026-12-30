@@ -2,8 +2,24 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 const { AppError, isPdfBuffer } = require('./constants');
 
 const MAX_PDF_PAGES = 15;
+const MAX_EXTRACTED_TEXT_CHARS = 100000;
 const PARSE_TIMEOUT_MS = 15000;
-const WORKER_OLD_GEN_LIMIT_MB = 256;
+const WORKER_OLD_GEN_LIMIT_MB = 128;
+const DEFAULT_PDF_MAX_CONCURRENCY = 2;
+const HARD_MAX_PDF_CONCURRENCY = 4;
+
+let activeWorkers = 0;
+
+function getPdfMaxConcurrency() {
+  const raw =
+    typeof process.env.PDF_MAX_CONCURRENCY === 'string'
+      ? process.env.PDF_MAX_CONCURRENCY.trim()
+      : '';
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_PDF_MAX_CONCURRENCY;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_PDF_MAX_CONCURRENCY;
+  return Math.min(parsed, HARD_MAX_PDF_CONCURRENCY);
+}
 
 if (!isMainThread && workerData?.__pdfParserWorker) {
   (async () => {
@@ -14,9 +30,10 @@ if (!isMainThread && workerData?.__pdfParserWorker) {
     try {
       const pdfParse = require('pdf-parse');
       const data = await pdfParse(workerData.pdfBytes, { max: workerData.maxPages });
+      const rawText = typeof data?.text === 'string' ? data.text : '';
       parentPort.postMessage({
         ok: true,
-        text: typeof data?.text === 'string' ? data.text : '',
+        text: rawText.slice(0, MAX_EXTRACTED_TEXT_CHARS),
         numpages: typeof data?.numpages === 'number' ? data.numpages : 0,
       });
     } catch (error) {
@@ -66,23 +83,39 @@ async function extractTextFromPDF(pdfBuffer) {
     );
   }
 
+  if (activeWorkers >= getPdfMaxConcurrency()) {
+    const busyErr = new AppError(
+      'PDF parser is busy right now. Please try again in a few seconds.',
+      503,
+      'PDF_BUSY'
+    );
+    busyErr.status = 503;
+    throw busyErr;
+  }
+
   // Avoid cloning an entire shared Buffer pool slab (and keep byteOffset === 0 for pdf.js 1.10.100)
   const pdfBytes =
     pdfBuffer.byteOffset === 0 && pdfBuffer.byteLength === pdfBuffer.buffer.byteLength
       ? new Uint8Array(pdfBuffer.buffer, 0, pdfBuffer.byteLength)
       : Uint8Array.from(pdfBuffer);
 
+  activeWorkers += 1;
+
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer;
     let worker;
 
-    const finish = (err, value) => {
+    const finish = async (err, value) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      if (worker) {
-        worker.terminate().catch(() => {});
+      try {
+        if (worker) {
+          await worker.terminate().catch(() => {});
+        }
+      } finally {
+        activeWorkers = Math.max(0, activeWorkers - 1);
       }
       if (err) reject(err);
       else resolve(value);
@@ -110,7 +143,10 @@ async function extractTextFromPDF(pdfBuffer) {
 
     worker.once('message', (result) => {
       if (result && result.ok) {
-        finish(null, typeof result.text === 'string' ? result.text : '');
+        finish(
+          null,
+          typeof result.text === 'string' ? result.text.slice(0, MAX_EXTRACTED_TEXT_CHARS) : ''
+        );
       } else {
         finish(mapPdfError(result?.name, result?.message));
       }

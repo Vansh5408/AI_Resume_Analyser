@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api, { getApiErrorMessage } from '../../services/api';
-import { getScoreBarClass, getScoreTextClass } from '../../constants/options';
+import { getScoreBarClass, getScoreTextClass, isValidObjectId } from '../../constants/options';
 import ScoreRing from '../ScoreRing';
 import SpotlightCard from '../SpotlightCard';
 import AnimatedNumber from '../AnimatedNumber';
@@ -54,10 +54,14 @@ export default function ResumeRescorePanel({
       setError('Please enter at least 50 characters of resume text to re-score.');
       return;
     }
+    if (!isValidObjectId(analysisId)) {
+      setError('Invalid resume analysis reference.');
+      return;
+    }
 
     setLoading(true);
     try {
-      const res = await api.post(`/resume/${analysisId}/rescore`, { resumeText: trimmed });
+      const res = await api.post(`/resume/${encodeURIComponent(analysisId)}/rescore`, { resumeText: trimmed });
       setRescore(res.data?.data || null);
       toast.success('Updated ATS score calculated!');
       window.setTimeout(() => {
@@ -129,7 +133,7 @@ export default function ResumeRescorePanel({
             value={resumeText}
             onChange={(e) => setResumeText(e.target.value)}
             rows={11}
-            maxLength={50000}
+            maxLength={95000}
             placeholder="Paste your updated resume text here (at least 50 characters)..."
             className="input-field font-mono text-xs leading-relaxed bg-surface-2/70 resize-y"
             disabled={loading}
@@ -141,7 +145,7 @@ export default function ResumeRescorePanel({
                 <span className="font-semibold text-ink">{wordCount.toLocaleString()}</span> words
               </span>
               <span aria-hidden="true">·</span>
-              <span>{charCount.toLocaleString()} / 50,000 chars</span>
+              <span>{charCount.toLocaleString()} / 95,000 chars</span>
               {charCount > 0 && charCount < 50 && (
                 <span className="text-amber-600 dark:text-amber-400">
                   ({50 - charCount} more needed)

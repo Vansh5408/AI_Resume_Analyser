@@ -35,6 +35,7 @@ import {
   getScoreBarClass,
   getScoreTextClass,
   getResourceId,
+  isValidObjectId,
 } from '../constants/options';
 import { triggerBlobDownload, sanitizeFilename } from '../utils/download';
 import ScoreRing from '../components/ScoreRing';
@@ -55,11 +56,13 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MIN_JD_LEN = 20;
 const MAX_JD_LEN = 15000;
 
+const ALLOWED_EXPORT_FORMATS = new Set(['md', 'txt', 'json']);
+
 const FACTOR_META = [
-  { label: 'Keyword Match', key: 'keywordScore', weight: '35%', hint: 'JD skill & term alignment' },
+  { label: 'Keyword Match', key: 'keywordScore', weight: '40%', hint: 'JD skill & term alignment' },
   { label: 'Sections', key: 'sectionScore', weight: '20%', hint: 'Core resume structure' },
   { label: 'Action Verbs', key: 'actionVerbScore', weight: '15%', hint: 'Impact-led phrasing' },
-  { label: 'Formatting', key: 'formattingScore', weight: '20%', hint: 'ATS readability & bullets' },
+  { label: 'Formatting', key: 'formattingScore', weight: '15%', hint: 'ATS readability & bullets' },
   { label: 'Length & Density', key: 'lengthDensityScore', weight: '10%', hint: 'Optimal depth & metrics' },
 ];
 
@@ -95,20 +98,13 @@ function formatFileSize(bytes) {
 
 async function hasPdfMagicBytes(file) {
   try {
-    const buffer = await file.slice(0, 5).arrayBuffer();
+    const buffer = await file.slice(0, 8).arrayBuffer();
     const bytes = new Uint8Array(buffer);
-    // "%PDF-" = [0x25, 0x50, 0x44, 0x46, 0x2D]
-    return (
-      bytes.length === 5 &&
-      bytes[0] === 0x25 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x44 &&
-      bytes[3] === 0x46 &&
-      bytes[4] === 0x2d
-    );
+    if (bytes.length < 8) return false;
+    const header = String.fromCharCode(...bytes);
+    return /^%PDF-[12]\.\d/.test(header);
   } catch {
-    // Allow backend validation to run if browser fails to slice blob
-    return true;
+    return false;
   }
 }
 
@@ -189,6 +185,7 @@ export default function ResumeAnalyzer() {
   const [loading, setLoading] = useState(false);
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [formError, setFormError] = useState('');
   const [validatingFile, setValidatingFile] = useState(false);
 
@@ -239,7 +236,17 @@ export default function ResumeAnalyzer() {
   useEffect(() => {
     if (!routeId) return undefined;
     const currentId = getResourceId(result);
-    if (currentId && currentId === routeId) return undefined;
+    if (reloadNonce === 0 && currentId && currentId === routeId) return undefined;
+
+    if (!isValidObjectId(routeId)) {
+      setResult(null);
+      setImprovedResume(null);
+      setCoverLetters([]);
+      setCheckedKeywords(new Set());
+      setLoadingSaved(false);
+      setLoadError('Invalid resume analysis identifier.');
+      return undefined;
+    }
 
     const controller = new AbortController();
     let active = true;
@@ -247,13 +254,17 @@ export default function ResumeAnalyzer() {
     setLoadError('');
 
     api
-      .get(`/resume/${routeId}`, { signal: controller.signal })
+      .get(`/resume/${encodeURIComponent(routeId)}`, { signal: controller.signal })
       .then((res) => {
         if (!active) return;
         hydrateResult(res.data?.data || null);
       })
       .catch((err) => {
         if (!active || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
+        setResult(null);
+        setImprovedResume(null);
+        setCoverLetters([]);
+        setCheckedKeywords(new Set());
         const msg = getApiErrorMessage(err, 'Could not load the requested resume analysis.');
         setLoadError(msg);
       })
@@ -265,16 +276,15 @@ export default function ResumeAnalyzer() {
       active = false;
       controller.abort();
     };
-  }, [routeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [routeId, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const validateAndSetFile = async (selected) => {
     if (!selected) return;
     const checkId = ++fileCheckCounterRef.current;
 
-    const isPdfExtOrMime =
-      selected.type === 'application/pdf' ||
-      selected.name?.toLowerCase().endsWith('.pdf');
-    if (!isPdfExtOrMime) {
+    const hasPdfExt = Boolean(selected.name?.toLowerCase().endsWith('.pdf'));
+    const hasAllowedMime = !selected.type || selected.type === 'application/pdf';
+    if (!hasPdfExt || !hasAllowedMime) {
       setFormError('Please select a valid PDF file (.pdf).');
       toast.error('Please select a PDF file');
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -428,12 +438,15 @@ export default function ResumeAnalyzer() {
 
   const handleExport = async (format) => {
     const analysisId = getResourceId(result);
-    if (!analysisId) return;
+    if (!isValidObjectId(analysisId) || !ALLOWED_EXPORT_FORMATS.has(format)) return;
     setExporting(format);
     try {
-      const res = await api.get(`/resume/${analysisId}/export?format=${format}`, {
-        responseType: 'blob',
-      });
+      const res = await api.get(
+        `/resume/${encodeURIComponent(analysisId)}/export?format=${encodeURIComponent(format)}`,
+        {
+          responseType: 'blob',
+        }
+      );
       const baseName = sanitizeFilename(result.fileName?.replace(/\.pdf$/i, ''), 'resume-report');
       triggerBlobDownload(res.data, `${baseName}-analysis.${format}`);
       toast.success(`Exported ${format.toUpperCase()} report.`);
@@ -626,7 +639,7 @@ export default function ResumeAnalyzer() {
 
       <ErrorBanner
         message={loadError}
-        onRetry={() => routeId && navigate(0)}
+        onRetry={() => routeId && setReloadNonce((n) => n + 1)}
       />
 
       {/* Print-only report summary header */}

@@ -8,10 +8,33 @@ const {
   isNonEmptyString,
   isValidEmail,
   normalizeEmail,
+  sanitizeSingleLine,
 } = require('../utils/constants');
 
 // Dummy hash used to equalize timing when a login email does not exist
 const DUMMY_PASSWORD_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEeO1uF6H1y4g9xP/j4j5t0qT7nJ4H8hX8K';
+const MAX_PASSWORD_BYTES = 72;
+const MAX_FAILED_LOGIN_ATTEMPTS = 10;
+const ACCOUNT_LOCK_DURATION_MS = 15 * 60 * 1000;
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password1',
+  'password123',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'qwerty123',
+  'letmein123',
+  'admin123',
+  'welcome1',
+  'iloveyou',
+]);
+
+function isWeakPassword(password) {
+  if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase())) return true;
+  const chars = Array.from(password);
+  return chars.length > 0 && chars.every((ch) => ch === chars[0]);
+}
 
 function serializeUser(user) {
   return {
@@ -40,7 +63,7 @@ exports.register = async (req, res, next) => {
       });
     }
 
-    const trimmedName = name.trim();
+    const trimmedName = sanitizeSingleLine(name);
     if (trimmedName.length < 2 || trimmedName.length > 50) {
       return res.status(400).json({
         success: false,
@@ -61,6 +84,22 @@ exports.register = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Password must be between 8 and 128 characters',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at most 72 bytes',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (isWeakPassword(password)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please choose a stronger password that is not commonly used or repeating a single character',
         code: 'VALIDATION_ERROR',
       });
     }
@@ -154,7 +193,9 @@ exports.login = async (req, res, next) => {
     }
 
     const normalizedEmail = normalizeEmail(email);
-    const user = await User.findOne({ email: normalizedEmail }).select('+password');
+    const user = await User.findOne({ email: normalizedEmail }).select(
+      '+password +tokenVersion +failedLoginAttempts +lockUntil'
+    );
 
     if (!user) {
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
@@ -165,13 +206,59 @@ exports.login = async (req, res, next) => {
       });
     }
 
+    if (user.lockUntil && new Date(user.lockUntil).getTime() > Date.now()) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many failed login attempts. Please try again later.',
+        code: 'ACCOUNT_LOCKED',
+      });
+    }
+
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
+      const now = new Date();
+      const lockUntilDate = new Date(now.getTime() + ACCOUNT_LOCK_DURATION_MS);
+      await User.findByIdAndUpdate(user._id, [
+        {
+          $set: {
+            failedLoginAttempts: {
+              $cond: [
+                {
+                  $and: [
+                    { $ne: [{ $ifNull: ['$lockUntil', null] }, null] },
+                    { $lte: ['$lockUntil', now] },
+                  ],
+                },
+                1,
+                { $add: [{ $ifNull: ['$failedLoginAttempts', 0] }, 1] },
+              ],
+            },
+          },
+        },
+        {
+          $set: {
+            lockUntil: {
+              $cond: [
+                { $gte: ['$failedLoginAttempts', MAX_FAILED_LOGIN_ATTEMPTS] },
+                lockUntilDate,
+                null,
+              ],
+            },
+          },
+        },
+      ]);
       return res.status(401).json({
         success: false,
         message: 'Invalid credentials',
         code: 'INVALID_CREDENTIALS',
       });
+    }
+
+    if ((user.failedLoginAttempts || 0) > 0 || user.lockUntil) {
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { failedLoginAttempts: 0, lockUntil: null } }
+      );
     }
 
     const token = generateToken(user._id, user.tokenVersion || 0);
@@ -226,14 +313,15 @@ exports.updateProfile = async (req, res, next) => {
     const updates = {};
 
     if (name !== undefined) {
-      if (!isNonEmptyString(name) || name.trim().length < 2 || name.trim().length > 50) {
+      const sanitizedName = sanitizeSingleLine(name);
+      if (!sanitizedName || sanitizedName.length < 2 || sanitizedName.length > 50) {
         return res.status(400).json({
           success: false,
           message: 'Name must be between 2 and 50 characters',
           code: 'VALIDATION_ERROR',
         });
       }
-      updates.name = name.trim();
+      updates.name = sanitizedName;
     }
 
     if (targetRole !== undefined) {
@@ -325,6 +413,22 @@ exports.changePassword = async (req, res, next) => {
       });
     }
 
+    if (Buffer.byteLength(newPassword, 'utf8') > MAX_PASSWORD_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: 'New password must be at most 72 bytes',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    if (isWeakPassword(newPassword)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please choose a stronger password that is not commonly used or repeating a single character',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
     if (currentPassword === newPassword) {
       return res.status(400).json({
         success: false,
@@ -348,6 +452,15 @@ exports.changePassword = async (req, res, next) => {
         success: false,
         message: 'Current password is incorrect',
         code: 'INVALID_CREDENTIALS',
+      });
+    }
+
+    const isSameAsCurrent = await user.comparePassword(newPassword);
+    if (isSameAsCurrent) {
+      return res.status(400).json({
+        success: false,
+        message: 'New password must be different from your current password',
+        code: 'VALIDATION_ERROR',
       });
     }
 

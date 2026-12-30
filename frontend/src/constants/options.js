@@ -25,7 +25,26 @@ export const COVER_LETTER_TONES = [
   { value: 'concise', label: 'Concise' },
 ];
 
+export const WORKSPACE_PREFIXES = [
+  '/dashboard',
+  '/resume-analyzer',
+  '/interview',
+  '/analytics',
+  '/profile',
+];
+
+export const OBJECT_ID_REGEX = /^[a-fA-F0-9]{24}$/;
+
+export function isValidObjectId(value) {
+  return typeof value === 'string' && OBJECT_ID_REGEX.test(value);
+}
+
+export function getUtf8ByteLength(value) {
+  return new TextEncoder().encode(String(value ?? '')).length;
+}
+
 export const SECTION_LABELS = {
+  hasContact: 'Contact Info',
   hasContactInfo: 'Contact Info',
   hasSummary: 'Summary',
   hasExperience: 'Experience',
@@ -36,7 +55,8 @@ export const SECTION_LABELS = {
 };
 
 export function formatSectionLabel(key) {
-  if (SECTION_LABELS[key]) return SECTION_LABELS[key];
+  if (typeof key !== 'string') return '';
+  if (Object.hasOwn(SECTION_LABELS, key)) return SECTION_LABELS[key];
   return key
     .replace(/^has/, '')
     .replace(/([A-Z])/g, ' $1')

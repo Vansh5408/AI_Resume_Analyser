@@ -3,17 +3,110 @@ import { getStoredToken, removeStoredToken } from '../utils/storage';
 
 export const AI_REQUEST_TIMEOUT = 65000;
 
+const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
+const SCHEME_PREFIX_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const LOCAL_DEV_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function resolveApiBaseUrl(rawValue) {
+  const raw = typeof rawValue === 'string' ? rawValue.trim() : '';
+  if (!raw) return '/api';
+
+  if (CONTROL_CHAR_REGEX.test(raw) || raw.includes('\\') || raw.startsWith('//')) {
+    if (import.meta.env.DEV) {
+      console.warn('Invalid VITE_API_URL rejected; falling back to /api.');
+    }
+    return '/api';
+  }
+
+  if (raw.startsWith('/')) {
+    return raw.length > 1 ? raw.replace(/\/+$/, '') : raw;
+  }
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username || parsed.password) {
+      throw new Error('Credentials are not allowed in VITE_API_URL.');
+    }
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttpDev =
+      import.meta.env.DEV &&
+      parsed.protocol === 'http:' &&
+      LOCAL_DEV_HOSTS.has(parsed.hostname.toLowerCase());
+
+    if (!isHttps && !isLocalHttpDev) {
+      throw new Error('Disallowed API URL protocol.');
+    }
+    return parsed.href.replace(/\/+$/, '');
+  } catch {
+    if (import.meta.env.DEV) {
+      console.warn('Unsafe or malformed VITE_API_URL rejected; falling back to /api.');
+    }
+    return '/api';
+  }
+}
+
+const API_BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_URL);
+
+function getExpectedApiOrigin(baseUrl) {
+  if (typeof window === 'undefined') return null;
+  try {
+    return new URL(baseUrl, window.location.origin).origin;
+  } catch {
+    return null;
+  }
+}
+
+function getRelativeApiPathname(requestUrl, baseUrl) {
+  const raw = String(requestUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const originFallback = typeof window !== 'undefined' ? window.location.origin : 'https://localhost';
+    const resolvedBase = new URL(baseUrl, originFallback);
+    const resolvedUrl = new URL(raw, `${resolvedBase.href.replace(/\/+$/, '')}/`);
+    if (resolvedUrl.origin !== resolvedBase.origin) {
+      return '';
+    }
+    const basePath = resolvedBase.pathname.replace(/\/+$/, '');
+    const fullPath = resolvedUrl.pathname.replace(/\/+$/, '');
+    if (basePath && (fullPath === basePath || fullPath.startsWith(`${basePath}/`))) {
+      return fullPath.slice(basePath.length) || '/';
+    }
+    return fullPath || '/';
+  } catch {
+    return '';
+  }
+}
+
+function isAllowedAuthTarget(requestUrl, baseUrl) {
+  const raw = String(requestUrl || '').trim();
+  if (!raw || CONTROL_CHAR_REGEX.test(raw) || raw.includes('\\') || raw.startsWith('//')) {
+    return false;
+  }
+  if (!SCHEME_PREFIX_REGEX.test(raw)) {
+    return true;
+  }
+  const expectedOrigin = getExpectedApiOrigin(baseUrl);
+  if (!expectedOrigin) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api',
+  baseURL: API_BASE_URL,
   timeout: 20000,
   headers: { 'Content-Type': 'application/json' },
 });
 
-const AUTH_NO_REDIRECT_PATHS = ['/auth/login', '/auth/register', '/auth/password'];
+const AUTH_NO_REDIRECT_PATHS = new Set(['/auth/login', '/auth/register', '/auth/password']);
 
 api.interceptors.request.use((config) => {
   const token = getStoredToken();
-  if (token) {
+  const targetBase = config.baseURL || API_BASE_URL;
+  if (token && isAllowedAuthTarget(config.url, targetBase)) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -23,8 +116,8 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const status = error.response?.status;
-    const requestUrl = String(error.config?.url || '');
-    const isAuthAttempt = AUTH_NO_REDIRECT_PATHS.some((path) => requestUrl.includes(path));
+    const requestPath = getRelativeApiPathname(error.config?.url, error.config?.baseURL || API_BASE_URL);
+    const isAuthAttempt = AUTH_NO_REDIRECT_PATHS.has(requestPath);
 
     if (status === 401 && !isAuthAttempt) {
       const hadToken = Boolean(getStoredToken());
@@ -48,7 +141,14 @@ export function getApiErrorMessage(err, fallback = 'Something went wrong. Please
   if (!err?.response) {
     return 'Unable to reach the server. Check your connection and try again.';
   }
-  return err.response?.data?.message || fallback;
+  if (err.response.status >= 500) {
+    return fallback;
+  }
+  const msg = err.response?.data?.message;
+  if (typeof msg === 'string' && msg.trim()) {
+    return msg.trim().slice(0, 300);
+  }
+  return fallback;
 }
 
 export default api;

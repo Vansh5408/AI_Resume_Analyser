@@ -36,6 +36,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: '',
       maxlength: 500,
+      validate: {
+        validator: (v) => v === '' || /^https:\/\//i.test(v),
+        message: 'Avatar URL must use https://',
+      },
     },
     targetRole: {
       type: String,
@@ -52,6 +56,29 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    failedLoginAttempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+      select: false,
+    },
+    lockUntil: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    aiUsageDate: {
+      type: String,
+      default: '',
+      maxlength: 10,
+      select: false,
+    },
+    aiUsageCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -59,6 +86,10 @@ const userSchema = new mongoose.Schema(
       transform(_doc, ret) {
         delete ret.password;
         delete ret.tokenVersion;
+        delete ret.failedLoginAttempts;
+        delete ret.lockUntil;
+        delete ret.aiUsageDate;
+        delete ret.aiUsageCount;
         return ret;
       },
     },
@@ -66,6 +97,10 @@ const userSchema = new mongoose.Schema(
       transform(_doc, ret) {
         delete ret.password;
         delete ret.tokenVersion;
+        delete ret.failedLoginAttempts;
+        delete ret.lockUntil;
+        delete ret.aiUsageDate;
+        delete ret.aiUsageCount;
         return ret;
       },
     },

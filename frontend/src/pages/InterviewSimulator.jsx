@@ -46,6 +46,7 @@ import {
   getScoreTextClass,
   getScoreBarClass,
   getResourceId,
+  isValidObjectId,
 } from '../constants/options';
 import ScoreRing from '../components/ScoreRing';
 import SpotlightCard from '../components/SpotlightCard';
@@ -190,7 +191,10 @@ export default function InterviewSimulator() {
   const [level, setLevel] = useState(user?.experienceLevel || '');
   const [focus, setFocus] = useState('mixed');
   const [questionCount, setQuestionCount] = useState(5);
-  const [selectedResumeId, setSelectedResumeId] = useState(searchParams.get('analysisId') || '');
+  const [selectedResumeId, setSelectedResumeId] = useState(() => {
+    const raw = searchParams.get('analysisId') || '';
+    return isValidObjectId(raw) ? raw : '';
+  });
   const [resumes, setResumes] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
@@ -205,6 +209,7 @@ export default function InterviewSimulator() {
   const [finishing, setFinishing] = useState(false);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [showSampleAnswer, setShowSampleAnswer] = useState(false);
   const [allFeedback, setAllFeedback] = useState([]);
@@ -250,13 +255,24 @@ export default function InterviewSimulator() {
     const activeId = getResourceId(interview);
     if (activeId && activeId === routeId) return undefined;
 
+    if (!isValidObjectId(routeId)) {
+      setInterview(null);
+      setAllFeedback([]);
+      setInterviewResult(null);
+      setFeedback(null);
+      setPhase('setup');
+      setLoadingSession(false);
+      setError('Invalid interview session identifier.');
+      return undefined;
+    }
+
     const controller = new AbortController();
     let active = true;
     setLoadingSession(true);
     setError('');
 
     api
-      .get(`/interview/${routeId}`, { signal: controller.signal })
+      .get(`/interview/${encodeURIComponent(routeId)}`, { signal: controller.signal })
       .then((res) => {
         if (!active) return;
         const data = res.data?.data;
@@ -310,6 +326,11 @@ export default function InterviewSimulator() {
       })
       .catch((err) => {
         if (!active || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
+        setInterview(null);
+        setAllFeedback([]);
+        setInterviewResult(null);
+        setFeedback(null);
+        setPhase('setup');
         setError(getApiErrorMessage(err, 'Could not load interview session.'));
       })
       .finally(() => {
@@ -424,7 +445,9 @@ export default function InterviewSimulator() {
         questionCount,
         focus,
       };
-      if (selectedResumeId) payload.resumeAnalysisId = selectedResumeId;
+      if (selectedResumeId && isValidObjectId(selectedResumeId)) {
+        payload.resumeAnalysisId = selectedResumeId;
+      }
 
       const res = await api.post('/interview/start', payload, {
         timeout: AI_REQUEST_TIMEOUT,
@@ -541,11 +564,11 @@ export default function InterviewSimulator() {
 
   const handleFinishEarly = async () => {
     const id = getResourceId(interview);
-    if (!id) return;
+    if (!isValidObjectId(id)) return;
     stopSpeech();
     setFinishing(true);
     try {
-      const res = await api.post(`/interview/${id}/finish`);
+      const res = await api.post(`/interview/${encodeURIComponent(id)}/finish`);
       const data = res.data?.data;
       setInterviewResult({
         overallScore: data?.overallScore ?? 0,
@@ -563,13 +586,16 @@ export default function InterviewSimulator() {
 
   const handleDeleteSession = async () => {
     const id = getResourceId(interview);
-    if (!id) return;
+    if (!isValidObjectId(id) || deleting) return;
+    setDeleting(true);
     try {
-      await api.delete(`/interview/${id}`);
+      await api.delete(`/interview/${encodeURIComponent(id)}`);
       toast.success('Interview deleted.');
       handleRestart();
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to delete interview.'));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -1177,6 +1203,7 @@ export default function InterviewSimulator() {
 
               <textarea
                 id="interview-answer"
+                maxLength={10000}
                 value={answer}
                 onChange={(e) => setAnswer(e.target.value)}
                 onKeyDown={handleAnswerKeyDown}
@@ -1185,6 +1212,12 @@ export default function InterviewSimulator() {
                 className="input-field resize-y text-sm leading-relaxed"
                 disabled={evaluating}
               />
+
+              {hasSpeechSupport && (
+                <p className="text-[11px] text-ink-muted">
+                  Privacy note: Voice Input uses your browser&apos;s built-in speech recognition, which may process microphone audio through your browser vendor&apos;s speech service.
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-ink-muted tabular-nums">
@@ -1400,14 +1433,16 @@ export default function InterviewSimulator() {
                 <button
                   type="button"
                   onClick={handleDeleteSession}
-                  className="font-bold text-rose-600 dark:text-rose-300 underline"
+                  disabled={deleting}
+                  className="font-bold text-rose-600 dark:text-rose-300 underline disabled:opacity-50"
                 >
-                  Delete
+                  {deleting ? 'Deleting...' : 'Delete'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
-                  className="text-ink-muted hover:text-ink"
+                  disabled={deleting}
+                  className="text-ink-muted hover:text-ink disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -1749,14 +1784,16 @@ export default function InterviewSimulator() {
               <button
                 type="button"
                 onClick={handleDeleteSession}
-                className="font-bold text-rose-600 dark:text-rose-300 underline"
+                disabled={deleting}
+                className="font-bold text-rose-600 dark:text-rose-300 underline disabled:opacity-50"
               >
-                Confirm Delete
+                {deleting ? 'Deleting...' : 'Confirm Delete'}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="text-ink-muted hover:text-ink"
+                disabled={deleting}
+                className="text-ink-muted hover:text-ink disabled:opacity-50"
               >
                 Cancel
               </button>

@@ -17,6 +17,7 @@ import {
   formatDate,
   getScoreTextClass,
   getResourceId,
+  isValidObjectId,
 } from '../../constants/options';
 import AiModeBadge from '../AiModeBadge';
 import ErrorBanner from '../ErrorBanner';
@@ -135,9 +136,13 @@ export default function ResumeHistoryDrawer({
   }, [open, onClose]);
 
   const handleDelete = async (id) => {
+    if (!isValidObjectId(id)) {
+      toast.error('Invalid analysis identifier.');
+      return;
+    }
     setDeletingId(id);
     try {
-      await api.delete(`/resume/${id}`);
+      await api.delete(`/resume/${encodeURIComponent(id)}`);
       toast.success('Analysis deleted.');
       setConfirmDeleteId(null);
       if (onDeleted) onDeleted(id);

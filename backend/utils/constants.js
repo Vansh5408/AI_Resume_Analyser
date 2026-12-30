@@ -17,10 +17,16 @@ const COVER_LETTER_TONES = ['professional', 'enthusiastic', 'concise'];
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 
-const MAX_PAGINATION_PAGE = 10000;
+const MAX_PAGINATION_PAGE = 200;
+const DEFAULT_DAILY_AI_LIMIT = 60;
 const DIGITS_ONLY_REGEX = /^\d+$/;
 const ANSI_ESCAPE_REGEX = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/g;
 const BIDI_OVERRIDE_REGEX = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const CONTROL_CHARS_ALL_REGEX = /[\x00-\x1f\x7f]/g;
+const CONTROL_CHARS_MULTILINE_REGEX = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const REDACT_OPENAI_KEY_REGEX = /sk-[A-Za-z0-9_-]{8,}/g;
+const REDACT_BEARER_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+const REDACT_MONGO_URI_REGEX = /(mongodb(?:\+srv)?):\/\/[^\s"'<>]+/gi;
 
 class AppError extends Error {
   constructor(message, statusCode = 400, code = 'BAD_REQUEST') {
@@ -123,22 +129,112 @@ function parsePagination(query, defaultLimit = 20, maxLimit = 50) {
   return { page, limit, skip };
 }
 
+function sanitizeSingleLine(value, maxLen) {
+  if (typeof value !== 'string') return '';
+  let cleaned = value
+    .replace(ANSI_ESCAPE_REGEX, '')
+    .replace(BIDI_OVERRIDE_REGEX, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_ALL_REGEX, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0) {
+    cleaned = cleaned.slice(0, maxLen).trim();
+  }
+  return cleaned;
+}
+
 function escapeXmlTags(value) {
   return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(ANSI_ESCAPE_REGEX, '')
+    .replace(BIDI_OVERRIDE_REGEX, '')
+    .replace(CONTROL_CHARS_MULTILINE_REGEX, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
 
+function redactSensitiveText(input) {
+  if (input === null || input === undefined) return '';
+  return String(input)
+    .replace(REDACT_OPENAI_KEY_REGEX, 'sk-[REDACTED]')
+    .replace(REDACT_BEARER_REGEX, 'Bearer [REDACTED]')
+    .replace(REDACT_MONGO_URI_REGEX, '$1://[REDACTED]');
+}
+
+function getDailyAiLimit() {
+  const raw = typeof process.env.DAILY_AI_LIMIT === 'string' ? process.env.DAILY_AI_LIMIT.trim() : '';
+  if (!raw || !DIGITS_ONLY_REGEX.test(raw)) return DEFAULT_DAILY_AI_LIMIT;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_DAILY_AI_LIMIT;
+}
+
+async function consumeAiQuota(UserModel, userId) {
+  const limit = getDailyAiLimit();
+  if (limit <= 0 || !UserModel || !userId) return false;
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const updated = await UserModel.findOneAndUpdate(
+    {
+      _id: userId,
+      $or: [
+        { aiUsageDate: { $ne: todayUtc } },
+        { aiUsageCount: { $lt: limit } },
+        { aiUsageCount: null },
+      ],
+    },
+    [
+      {
+        $set: {
+          aiUsageCount: {
+            $cond: [
+              { $eq: ['$aiUsageDate', todayUtc] },
+              { $add: [{ $ifNull: ['$aiUsageCount', 0] }, 1] },
+              1,
+            ],
+          },
+          aiUsageDate: todayUtc,
+        },
+      },
+    ],
+    { new: true, projection: { _id: 1 } }
+  );
+  return Boolean(updated);
+}
+
+function createRequestAbortController(res) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  };
+  if (res && typeof res.on === 'function') {
+    res.on('close', onClose);
+  }
+  const cleanup = () => {
+    if (res && typeof res.off === 'function') {
+      res.off('close', onClose);
+    } else if (res && typeof res.removeListener === 'function') {
+      res.removeListener('close', onClose);
+    }
+  };
+  return { controller, cleanup };
+}
+
 function isPdfBuffer(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 5) return false;
-  // Standard PDF header starts with %PDF- (0x25 0x50 0x44 0x46 0x2D)
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) return false;
+  // Standard PDF header starts with %PDF-1.x or %PDF-2.x
   return (
     buffer[0] === 0x25 &&
     buffer[1] === 0x50 &&
     buffer[2] === 0x44 &&
     buffer[3] === 0x46 &&
-    buffer[4] === 0x2d
+    buffer[4] === 0x2d &&
+    (buffer[5] === 0x31 || buffer[5] === 0x32) &&
+    buffer[6] === 0x2e &&
+    buffer[7] >= 0x30 &&
+    buffer[7] <= 0x39
   );
 }
 
@@ -171,8 +267,13 @@ module.exports = {
   escapeRegex,
   sanitizeFilename,
   sanitizeOriginalFilename,
+  sanitizeSingleLine,
   parsePagination,
   escapeXmlTags,
+  redactSensitiveText,
+  getDailyAiLimit,
+  consumeAiQuota,
+  createRequestAbortController,
   isPdfBuffer,
   buildOverallFeedback,
 };

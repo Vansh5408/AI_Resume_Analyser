@@ -3,19 +3,19 @@ const { COVER_LETTER_TONES } = require('../utils/constants');
 
 const bulletImprovementSchema = new mongoose.Schema(
   {
-    original: { type: String, default: '' },
-    improved: { type: String, default: '' },
+    original: { type: String, default: '', maxlength: 1200 },
+    improved: { type: String, default: '', maxlength: 1200 },
   },
   { _id: false }
 );
 
 const improvedVersionSchema = new mongoose.Schema(
   {
-    improvedSummary: { type: String, default: '' },
+    improvedSummary: { type: String, default: '', maxlength: 4000 },
     improvedBulletPoints: { type: [bulletImprovementSchema], default: [] },
     suggestedSkillsSection: { type: [String], default: [] },
     additionalSections: { type: [String], default: [] },
-    overallTips: { type: String, default: '' },
+    overallTips: { type: String, default: '', maxlength: 2000 },
     generatedAt: { type: Date },
     aiPowered: { type: Boolean, default: false },
     usedFallback: { type: Boolean, default: false },
@@ -45,7 +45,7 @@ const resumeAnalysisSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      maxlength: 200,
+      maxlength: 255,
     },
     resumeText: {
       type: String,
@@ -55,7 +55,7 @@ const resumeAnalysisSchema = new mongoose.Schema(
     jobDescription: {
       type: String,
       required: true,
-      maxlength: 20000,
+      maxlength: 16000,
     },
     atsScore: {
       type: Number,
@@ -157,9 +157,26 @@ const resumeAnalysisSchema = new mongoose.Schema(
       type: [coverLetterSchema],
       default: [],
     },
+    improvingAt: {
+      type: Date,
+      default: null,
+      select: false,
+    },
   },
   {
     timestamps: true,
+    toJSON: {
+      transform(_doc, ret) {
+        delete ret.improvingAt;
+        return ret;
+      },
+    },
+    toObject: {
+      transform(_doc, ret) {
+        delete ret.improvingAt;
+        return ret;
+      },
+    },
   }
 );
 

@@ -1,5 +1,12 @@
+const crypto = require('crypto');
 const { OpenAI } = require('openai');
-const { clampScore, clampNumber, escapeXmlTags } = require('./constants');
+const {
+  clampScore,
+  clampNumber,
+  escapeXmlTags,
+  sanitizeSingleLine,
+  redactSensitiveText,
+} = require('./constants');
 
 const PLACEHOLDER_KEYS = new Set([
   '',
@@ -8,8 +15,59 @@ const PLACEHOLDER_KEYS = new Set([
   'changeme',
 ]);
 
+const MAX_CONCURRENT_OPENAI = 5;
+let activeOpenAiCalls = 0;
+
 let cachedClient = null;
 let cachedApiKey = null;
+
+function hashAiUserId(userId) {
+  if (!userId) return undefined;
+  const salt = process.env.AI_USER_HASH_SALT || 'ai-careerforge-openai-user-v1';
+  return crypto
+    .createHash('sha256')
+    .update(`${salt}:${String(userId)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function createAbortError() {
+  const err = new Error('OpenAI request aborted');
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  return err;
+}
+
+function isAbortError(err, signal) {
+  return Boolean(
+    signal?.aborted ||
+      err?.name === 'AbortError' ||
+      err?.code === 'ABORT_ERR' ||
+      (OpenAI.APIUserAbortError && err instanceof OpenAI.APIUserAbortError)
+  );
+}
+
+function sleepWithAbort(delayMs, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, delayMs);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
 
 function isAiConfigured() {
   const key = typeof process.env.OPENAI_API_KEY === 'string' ? process.env.OPENAI_API_KEY.trim() : '';
@@ -41,14 +99,17 @@ function getClient() {
   return cachedClient;
 }
 
-function isRetryableError(err) {
+function isRetryableError(err, signal) {
+  if (isAbortError(err, signal)) return false;
+
   const status = err?.status ?? err?.response?.status;
   const code = String(err?.code || err?.error?.code || '').toLowerCase();
   const errorType = String(err?.error?.type || '').toLowerCase();
 
-  // Never retry auth, invalid request, not found, or exhausted quota/billing
+  // Never retry rate limits (429), auth, invalid request, not found, or exhausted quota/billing
   if (
     code === 'insufficient_quota' ||
+    code === 'rate_limit_exceeded' ||
     code === 'billing_hard_limit_reached' ||
     code === 'invalid_api_key' ||
     code === 'model_not_found' ||
@@ -57,13 +118,14 @@ function isRetryableError(err) {
     status === 400 ||
     status === 401 ||
     status === 403 ||
-    status === 404
+    status === 404 ||
+    status === 429
   ) {
     return false;
   }
 
-  // Retry transient rate limits, server errors, and network/timeout errors
-  if (status === 429 || (status >= 500 && status < 600)) {
+  // Retry transient server errors and network/timeout errors only
+  if (status >= 500 && status < 600) {
     return true;
   }
   if (
@@ -90,42 +152,70 @@ function parseJsonObject(content) {
 
 async function callOpenAI(messages, options = {}) {
   const client = getClient();
-  const { temperature = 0.3, max_tokens = 2000, retries = 2 } = options;
+  const { temperature = 0.3, max_tokens = 2000, retries = 1, signal, userId } = options;
+  const maxRetries = Math.min(1, Math.max(0, Number.isInteger(retries) ? retries : 1));
   const model = (process.env.OPENAI_MODEL || '').trim() || 'gpt-4o-mini';
 
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const response = await client.chat.completions.create({
-        model,
-        messages,
-        temperature,
-        max_tokens,
-        response_format: { type: 'json_object' },
-      });
-      const choice = response?.choices?.[0];
-      if (choice?.finish_reason === 'length') {
-        throw new Error('OpenAI response was truncated (finish_reason: length)');
-      }
-      if (choice?.finish_reason === 'content_filter') {
-        throw new Error('OpenAI response was blocked by content filter');
-      }
-      if (choice?.message?.refusal) {
-        throw new Error(`OpenAI refused the request: ${String(choice.message.refusal).slice(0, 200)}`);
-      }
-      const content = choice?.message?.content;
-      if (typeof content !== 'string' || !content.trim()) {
-        throw new Error('OpenAI returned an empty response');
-      }
-      return content.trim();
-    } catch (err) {
-      if (attempt === retries || !isRetryableError(err)) {
-        throw err;
-      }
-      const delayMs = 1000 * (attempt + 1) + Math.floor(Math.random() * 250);
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
+  if (signal?.aborted) {
+    throw createAbortError();
   }
-  throw new Error('OpenAI request failed');
+
+  if (activeOpenAiCalls >= MAX_CONCURRENT_OPENAI) {
+    const busyErr = new Error('OpenAI concurrency limit reached');
+    busyErr.code = 'AI_BUSY';
+    throw busyErr;
+  }
+
+  const requestParams = {
+    model,
+    messages,
+    temperature,
+    max_tokens,
+    response_format: { type: 'json_object' },
+  };
+  const hashedUser = hashAiUserId(userId);
+  if (hashedUser) {
+    requestParams.user = hashedUser;
+  }
+  const requestOptions = signal ? { signal } : undefined;
+
+  activeOpenAiCalls += 1;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+      try {
+        const response = await client.chat.completions.create(requestParams, requestOptions);
+        const choice = response?.choices?.[0];
+        if (choice?.finish_reason === 'length') {
+          throw new Error('OpenAI response was truncated (finish_reason: length)');
+        }
+        if (choice?.finish_reason === 'content_filter') {
+          throw new Error('OpenAI response was blocked by content filter');
+        }
+        if (choice?.message?.refusal) {
+          throw new Error(
+            `OpenAI refused the request: ${redactSensitiveText(String(choice.message.refusal).slice(0, 200))}`
+          );
+        }
+        const content = choice?.message?.content;
+        if (typeof content !== 'string' || !content.trim()) {
+          throw new Error('OpenAI returned an empty response');
+        }
+        return content.trim();
+      } catch (err) {
+        if (attempt === maxRetries || !isRetryableError(err, signal)) {
+          throw err;
+        }
+        const delayMs = 1000 * (attempt + 1) + Math.floor(Math.random() * 250);
+        await sleepWithAbort(delayMs, signal);
+      }
+    }
+    throw new Error('OpenAI request failed');
+  } finally {
+    activeOpenAiCalls = Math.max(0, activeOpenAiCalls - 1);
+  }
 }
 
 function asStringArray(value, maxItems = 15, maxLen = 500) {
@@ -160,7 +250,7 @@ const ANTI_INJECTION_NOTE =
 /**
  * Analyze resume against job description using AI
  */
-async function analyzeResumeWithAI(resumeText, jobDescription) {
+async function analyzeResumeWithAI(resumeText, jobDescription, options = {}) {
   const safeResume = escapeXmlTags(String(resumeText || '').slice(0, 8000));
   const safeJD = escapeXmlTags(String(jobDescription || '').slice(0, 4000));
 
@@ -199,7 +289,7 @@ Respond in valid JSON with this exact schema:
       },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.3, max_tokens: 2500 }
+    { temperature: 0.3, max_tokens: 2500, signal: options.signal, userId: options.userId }
   );
 
   const parsed = parseJsonObject(content);
@@ -244,8 +334,8 @@ const ALLOWED_DIFFS = new Set(['easy', 'medium', 'hard']);
 async function generateInterviewQuestions(role, experienceLevel, count = 5, options = {}) {
   const parsedCount = typeof count === 'number' && Number.isFinite(count) ? Math.round(count) : 5;
   const safeCount = Math.max(3, Math.min(8, parsedCount));
-  const safeRole = escapeXmlTags(String(role || '').slice(0, 120));
-  const safeExperienceLevel = escapeXmlTags(String(experienceLevel || '').slice(0, 60));
+  const safeRole = escapeXmlTags(sanitizeSingleLine(role, 120));
+  const safeExperienceLevel = escapeXmlTags(sanitizeSingleLine(experienceLevel, 60));
   const focus = options.focus || 'mixed';
   const resumeContext = options.resumeContext || null;
 
@@ -256,6 +346,8 @@ async function generateInterviewQuestions(role, experienceLevel, count = 5, opti
     const safeJD = escapeXmlTags(String(resumeContext.jobDescription || '').slice(0, 2000));
     const missingList = Array.isArray(resumeContext.missingKeywords)
       ? resumeContext.missingKeywords
+          .map((item) => sanitizeSingleLine(String(item ?? ''), 64))
+          .filter(Boolean)
       : [];
     const safeMissing = escapeXmlTags(missingList.slice(0, 12).join(', '));
     tailoredBlock = `
@@ -305,7 +397,7 @@ Allowed "difficulty": "easy", "medium", "hard".`;
       },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.7, max_tokens: 2200 }
+    { temperature: 0.7, max_tokens: 2200, signal: options.signal, userId: options.userId }
   );
 
   const parsed = parseJsonObject(content);
@@ -330,11 +422,11 @@ Allowed "difficulty": "easy", "medium", "hard".`;
 /**
  * Evaluate an interview answer using AI
  */
-async function evaluateAnswer(question, answer, role, experienceLevel) {
+async function evaluateAnswer(question, answer, role, experienceLevel, options = {}) {
   const safeQuestion = escapeXmlTags(String(question || '').slice(0, 2000));
   const safeAnswer = escapeXmlTags(String(answer || '').slice(0, 10000));
-  const safeRole = escapeXmlTags(String(role || '').slice(0, 120));
-  const safeExperienceLevel = escapeXmlTags(String(experienceLevel || '').slice(0, 60));
+  const safeRole = escapeXmlTags(sanitizeSingleLine(role, 120));
+  const safeExperienceLevel = escapeXmlTags(sanitizeSingleLine(experienceLevel, 60));
 
   const userPrompt = `Evaluate the candidate's interview answer for a ${safeRole} role (${safeExperienceLevel} level).
 
@@ -370,7 +462,7 @@ Respond in valid JSON:
       },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.25, max_tokens: 1400 }
+    { temperature: 0.25, max_tokens: 1400, signal: options.signal, userId: options.userId }
   );
 
   const parsed = parseJsonObject(content);
@@ -398,7 +490,7 @@ Respond in valid JSON:
 /**
  * Generate an AI-improved resume summary and bullet points
  */
-async function generateImprovedResume(resumeText, jobDescription) {
+async function generateImprovedResume(resumeText, jobDescription, options = {}) {
   const safeResume = escapeXmlTags(String(resumeText || '').slice(0, 7000));
   const safeJD = escapeXmlTags(String(jobDescription || '').slice(0, 3000));
 
@@ -431,7 +523,7 @@ Respond in valid JSON:
       },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.4, max_tokens: 2000 }
+    { temperature: 0.4, max_tokens: 2000, signal: options.signal, userId: options.userId }
   );
 
   const parsed = parseJsonObject(content);
@@ -454,12 +546,17 @@ async function generateCoverLetter({
   hiringManager = '',
   tone = 'professional',
   candidateName = '',
+  signal,
+  userId,
 }) {
+  const cleanCompany = sanitizeSingleLine(companyName, 120);
+  const cleanManager = sanitizeSingleLine(hiringManager, 120);
+  const cleanCandidate = sanitizeSingleLine(candidateName, 80);
   const safeResume = escapeXmlTags(String(resumeText || '').slice(0, 6000));
   const safeJD = escapeXmlTags(String(jobDescription || '').slice(0, 3000));
-  const safeCompany = escapeXmlTags(String(companyName || '').slice(0, 120));
-  const safeManager = escapeXmlTags(String(hiringManager || '').slice(0, 120));
-  const safeCandidate = escapeXmlTags(String(candidateName || '').slice(0, 80));
+  const safeCompany = escapeXmlTags(cleanCompany);
+  const safeManager = escapeXmlTags(cleanManager);
+  const safeCandidate = escapeXmlTags(cleanCandidate);
 
   const toneGuides = {
     professional: 'polished, formal, confident, and evidence-driven (250-350 words)',
@@ -496,12 +593,13 @@ Respond in valid JSON:
       },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.5, max_tokens: 1500 }
+    { temperature: 0.5, max_tokens: 1500, signal, userId }
   );
 
   const parsed = parseJsonObject(content);
+  const fallbackSubject = cleanCompany ? `Application to ${cleanCompany}` : 'Job Application';
   return {
-    subjectLine: asString(parsed.subjectLine, `Application to ${companyName}`, 200),
+    subjectLine: sanitizeSingleLine(asString(parsed.subjectLine, fallbackSubject, 200), 200) || fallbackSubject,
     content: asString(parsed.content, '', 9000),
   };
 }

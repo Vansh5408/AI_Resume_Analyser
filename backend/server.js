@@ -5,6 +5,12 @@ const dotenv = require('dotenv');
 const helmet = require('helmet');
 const { connectDB, disconnectDB, getDbStatus } = require('./config/db');
 const { generalLimiter } = require('./middleware/rateLimiters');
+const { parseJwtExpiresIn } = require('./middleware/auth');
+const {
+  rejectDangerousKeys,
+  redactSecretPatterns,
+  logSecurityEvent,
+} = require('./middleware/security');
 const { isAiConfigured } = require('./utils/openai');
 const { AppError } = require('./utils/constants');
 
@@ -12,17 +18,71 @@ const { AppError } = require('./utils/constants');
 dotenv.config();
 
 function resolveTrustProxy() {
+  const isProd = process.env.NODE_ENV === 'production';
   const raw = process.env.TRUST_PROXY;
   if (raw === undefined || raw.trim() === '') {
-    return process.env.NODE_ENV === 'production' ? 1 : false;
+    return isProd ? 1 : false;
   }
   const normalized = raw.trim().toLowerCase();
-  if (normalized === 'true') return true;
+  if (normalized === 'true') {
+    if (isProd) {
+      throw new Error(
+        'TRUST_PROXY="true" is not permitted in production. Set an explicit hop count (e.g., 1) or "false".'
+      );
+    }
+    return true;
+  }
   if (normalized === 'false') return false;
   if (/^\d+$/.test(normalized)) {
     return Number.parseInt(normalized, 10);
   }
   throw new Error('TRUST_PROXY must be "true", "false", or a non-negative integer');
+}
+
+function validateFrontendOrigins(rawOrigins, isProd) {
+  const origins = String(rawOrigins || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  if (origins.length === 0) {
+    if (isProd) {
+      throw new Error(
+        'FRONTEND_URL must be configured with one or more https:// origins in production.'
+      );
+    }
+    return ['http://localhost:3000', 'http://localhost:5173'];
+  }
+
+  for (const origin of origins) {
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error(`Invalid origin in FRONTEND_URL: "${origin}"`);
+    }
+    if (parsed.origin !== origin) {
+      throw new Error(
+        `FRONTEND_URL entries must be pure origins without paths or queries: "${origin}"`
+      );
+    }
+    if (isProd) {
+      if (parsed.protocol !== 'https:') {
+        throw new Error(`FRONTEND_URL origins must use https:// in production: "${origin}"`);
+      }
+    } else if (parsed.protocol !== 'https:') {
+      const isLocalHttp =
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+      if (!isLocalHttp) {
+        throw new Error(
+          `FRONTEND_URL HTTP origins are only permitted for localhost/127.0.0.1 in non-production: "${origin}"`
+        );
+      }
+    }
+  }
+
+  return origins;
 }
 
 function validateEnv() {
@@ -47,8 +107,33 @@ function validateEnv() {
   }
 
   if (process.env.JWT_EXPIRES_IN !== undefined && String(process.env.JWT_EXPIRES_IN).trim() !== '') {
-    if (!/^\d+[smhdwMy]?$/.test(String(process.env.JWT_EXPIRES_IN).trim())) {
-      throw new Error('JWT_EXPIRES_IN must match /^\\d+[smhdwMy]?$/');
+    parseJwtExpiresIn(process.env.JWT_EXPIRES_IN, { enforceMax: isProd });
+  }
+
+  if (
+    process.env.AI_RATE_LIMIT_MAX !== undefined &&
+    String(process.env.AI_RATE_LIMIT_MAX).trim() !== ''
+  ) {
+    const rawMax = String(process.env.AI_RATE_LIMIT_MAX).trim();
+    const maxNum = Number(rawMax);
+    if (!/^\d+$/.test(rawMax) || !Number.isSafeInteger(maxNum) || maxNum < 1 || maxNum > 200) {
+      throw new Error('AI_RATE_LIMIT_MAX must be an integer between 1 and 200');
+    }
+  }
+
+  if (
+    process.env.DAILY_AI_LIMIT !== undefined &&
+    String(process.env.DAILY_AI_LIMIT).trim() !== ''
+  ) {
+    const rawDailyLimit = String(process.env.DAILY_AI_LIMIT).trim();
+    const dailyLimitNum = Number(rawDailyLimit);
+    if (
+      !/^\d+$/.test(rawDailyLimit) ||
+      !Number.isSafeInteger(dailyLimitNum) ||
+      dailyLimitNum < 0 ||
+      dailyLimitNum > 10000
+    ) {
+      throw new Error('DAILY_AI_LIMIT must be an integer between 0 and 10000');
     }
   }
 
@@ -64,11 +149,7 @@ function validateEnv() {
     console.warn(`SECURITY WARNING: ${msg}`);
   }
 
-  if (isProd && (!process.env.FRONTEND_URL || !process.env.FRONTEND_URL.trim())) {
-    console.warn(
-      'WARNING: FRONTEND_URL is not set in production. Browser cross-origin requests will be blocked by CORS.'
-    );
-  }
+  validateFrontendOrigins(process.env.FRONTEND_URL, isProd);
 
   if (!isAiConfigured()) {
     console.warn(
@@ -77,31 +158,32 @@ function validateEnv() {
   }
 }
 
-function buildCorsOptions() {
+function buildCorsOptionsDelegate() {
   const isProd = process.env.NODE_ENV === 'production';
-  const rawOrigins = process.env.FRONTEND_URL || '';
-  const allowedOrigins = rawOrigins
-    .split(',')
-    .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+  const allowedOrigins = validateFrontendOrigins(process.env.FRONTEND_URL, isProd);
 
-  if (allowedOrigins.length === 0 && !isProd) {
-    allowedOrigins.push('http://localhost:3000', 'http://localhost:5173');
-  }
-
-  return {
-    origin: (origin, callback) => {
-      // Allow non-browser / same-origin health probes without Origin header
-      if (!origin) return callback(null, true);
-      const normalized = origin.replace(/\/+$/, '');
-      if (allowedOrigins.includes(normalized)) {
-        return callback(null, true);
-      }
-      return callback(new AppError('Origin not allowed by CORS policy', 403, 'CORS_DENIED'));
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+  return (req, callback) => {
+    const options = {
+      origin: (origin, originCallback) => {
+        // Allow non-browser / same-origin health probes without Origin header
+        if (!origin) return originCallback(null, true);
+        const normalized = origin.replace(/\/+$/, '');
+        if (allowedOrigins.includes(normalized)) {
+          return originCallback(null, true);
+        }
+        logSecurityEvent('cors_denied', {
+          requestId: req.requestId,
+          method: req.method,
+          path: req.originalUrl ? req.originalUrl.split('?')[0] : req.path,
+          origin: normalized.slice(0, 120),
+        });
+        return originCallback(new AppError('Origin not allowed by CORS policy', 403, 'CORS_DENIED'));
+      },
+      credentials: false,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+    };
+    return callback(null, options);
   };
 }
 
@@ -139,19 +221,35 @@ function createApp() {
     next();
   });
 
-  // Security headers
-  app.use(helmet());
-  app.use(cors(buildCorsOptions()));
+  // Security headers (strict CSP tailored for a JSON API)
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+          baseUri: ["'none'"],
+          formAction: ["'none'"],
+        },
+      },
+      referrerPolicy: { policy: 'no-referrer' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
+  app.use(cors(buildCorsOptionsDelegate()));
 
-  // Health check — intentionally exempt from rate limiting and body parsing
-  app.get('/api/health', (req, res) => {
-    const db = getDbStatus();
-    const healthy = db === 'connected';
+  // Disable caching on all API responses to protect authenticated PII/tokens
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
+  // Health check — intentionally exempt from rate limiting and body parsing (minimal payload)
+  app.get('/api/health', (_req, res) => {
+    const healthy = getDbStatus() === 'connected';
     return res.status(healthy ? 200 : 503).json({
       status: healthy ? 'ok' : 'degraded',
-      db,
-      uptimeSeconds: Math.floor(process.uptime()),
-      aiConfigured: isAiConfigured(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -162,6 +260,9 @@ function createApp() {
   // Strict payload size limits
   app.use('/api', express.json({ limit: '1mb' }));
   app.use('/api', express.urlencoded({ extended: false, limit: '1mb' }));
+
+  // Reject MongoDB operator keys and prototype-pollution keys across req.body and req.query
+  app.use('/api', rejectDangerousKeys);
 
   // API Routes
   app.use('/api/auth', require('./routes/authRoutes'));
@@ -192,7 +293,7 @@ function createApp() {
           method: req.method,
           path: req.originalUrl ? req.originalUrl.split('?')[0] : req.path,
           name: 'NonObjectError',
-          message: String(err),
+          message: redactSecretPatterns(String(err)),
         })
       );
       return res.status(500).json({
@@ -267,10 +368,9 @@ function createApp() {
     }
 
     if (err.name === 'ValidationError') {
-      const firstMsg = Object.values(err.errors || {})[0]?.message || 'Validation failed';
       return res.status(400).json({
         success: false,
-        message: firstMsg,
+        message: 'Validation failed. Please check your input.',
         code: 'VALIDATION_ERROR',
       });
     }
@@ -289,11 +389,11 @@ function createApp() {
       method: req.method,
       path: req.originalUrl ? req.originalUrl.split('?')[0] : req.path,
       code: err.code,
-      message: err.message,
+      message: redactSecretPatterns(err.message),
       name: err.name,
     };
     if (process.env.NODE_ENV !== 'production' && err.stack) {
-      errorLog.stack = err.stack;
+      errorLog.stack = redactSecretPatterns(err.stack);
     }
     console.error(JSON.stringify(errorLog));
 
@@ -363,11 +463,11 @@ function attachProcessHandlers() {
   process.on('SIGTERM', () => shutdown('SIGTERM', 0));
   process.on('SIGINT', () => shutdown('SIGINT', 0));
   process.on('unhandledRejection', (reason) => {
-    console.error('Unhandled Promise Rejection:', reason?.message || reason);
+    console.error('Unhandled Promise Rejection:', redactSecretPatterns(reason?.message || String(reason)));
     shutdown('unhandledRejection', 1);
   });
   process.on('uncaughtException', (err) => {
-    console.error('Uncaught Exception:', err.message);
+    console.error('Uncaught Exception:', redactSecretPatterns(err?.message || String(err)));
     shutdown('uncaughtException', 1);
   });
 }
@@ -388,6 +488,9 @@ async function startServer() {
       );
       resolve(httpServer);
     });
+    httpServer.keepAliveTimeout = 65000;
+    httpServer.headersTimeout = 66000;
+    httpServer.requestTimeout = 75000;
     const onError = (err) => {
       reject(err);
     };
@@ -399,7 +502,7 @@ async function startServer() {
 
 if (require.main === module) {
   startServer().catch((err) => {
-    console.error('Failed to start server:', err.message);
+    console.error('Failed to start server:', redactSecretPatterns(err?.message || String(err)));
     process.exit(1);
   });
 }

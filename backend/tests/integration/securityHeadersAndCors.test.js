@@ -1,0 +1,121 @@
+'use strict';
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  applyTestEnv,
+  connectTestDb,
+  dropAndDisconnectTestDb,
+  startTestApp,
+} = require('../helpers/testEnv');
+const { installOpenAiStub } = require('../helpers/openaiStub');
+
+applyTestEnv({ FRONTEND_URL: 'http://localhost:5173,https://app.example.com' });
+installOpenAiStub();
+
+const User = require('../../models/User');
+const { createApp } = require('../../server');
+
+describe('security headers, CORS, health, payload limits & error redaction', () => {
+  let mongoose;
+  let srv;
+
+  before(async () => {
+    mongoose = await connectTestDb();
+    srv = await startTestApp(createApp());
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+    await dropAndDisconnectTestDb(mongoose);
+  });
+
+  it('returns minimal payload on /api/health with security headers', async () => {
+    const res = await fetch(`${srv.baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(Object.keys(body).sort(), ['status', 'timestamp']);
+    assert.equal(body.status, 'ok');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(res.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    assert.match(res.headers.get('content-security-policy') || '', /default-src 'none'/);
+    assert.match(res.headers.get('cache-control') || '', /no-store/);
+    assert.ok(res.headers.get('x-request-id'));
+  });
+
+  it('enforces CORS allowlist and credentials: false', async () => {
+    const allowedRes = await fetch(`${srv.baseUrl}/api/health`, {
+      headers: { Origin: 'https://app.example.com' },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://app.example.com');
+    assert.equal(allowedRes.headers.get('access-control-allow-credentials'), null);
+
+    for (const badOrigin of [
+      'https://evil.example.com',
+      'https://app.example.com.evil.com',
+      'null',
+    ]) {
+      const denied = await fetch(`${srv.baseUrl}/api/health`, {
+        headers: { Origin: badOrigin },
+      });
+      assert.equal(denied.status, 403);
+      const body = await denied.json();
+      assert.equal(body.code, 'CORS_DENIED');
+    }
+  });
+
+  it('returns JSON 404 for unknown /api routes', async () => {
+    const res = await fetch(`${srv.baseUrl}/api/does-not-exist`);
+    assert.equal(res.status, 404);
+    const body = await res.json();
+    assert.equal(body.code, 'NOT_FOUND');
+  });
+
+  it('rejects malformed JSON with 400 INVALID_JSON and >1MB payload with 413', async () => {
+    const badJson = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"email":"broken"',
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal((await badJson.json()).code, 'INVALID_JSON');
+
+    const huge = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'a@b.com', password: 'x'.repeat(1024 * 1024 + 100) }),
+    });
+    assert.equal(huge.status, 413);
+    assert.equal((await huge.json()).code, 'PAYLOAD_TOO_LARGE');
+  });
+
+  it('redacts unhandled 500 errors without leaking stack traces or secrets', async () => {
+    const origFindOne = User.findOne;
+    User.findOne = () => {
+      throw new Error('Crash sk-supersecretkey12345 mongodb://admin:pw@cluster/db');
+    };
+    try {
+      const res = await fetch(`${srv.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'victim@example.com', password: 'Password#2026!' }),
+      });
+      assert.equal(res.status, 500);
+      const raw = await res.text();
+      assert.ok(!raw.includes('stack'));
+      assert.ok(!raw.includes('sk-supersecretkey12345'));
+      assert.ok(!raw.includes('admin:pw'));
+      const json = JSON.parse(raw);
+      assert.deepEqual(json, {
+        success: false,
+        message: 'Internal server error',
+        code: 'INTERNAL_ERROR',
+      });
+    } finally {
+      User.findOne = origFindOne;
+    }
+  });
+});

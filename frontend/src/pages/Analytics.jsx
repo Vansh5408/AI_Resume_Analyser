@@ -639,6 +639,12 @@ export default function Analytics() {
         </div>
       </div>
 
+      {roleFilter && overview?.resumesFilteredByRole === false && (
+        <p className="text-xs text-ink-muted">
+          Role filter applies to interviews only. Resume and ATS metrics reflect all uploaded resumes in the selected timeframe.
+        </p>
+      )}
+
       <ErrorBanner message={error} onRetry={() => loadAnalytics()} />
 
       {!hasData && !error ? (

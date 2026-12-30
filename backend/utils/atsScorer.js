@@ -69,20 +69,68 @@ const BULLET_LINE_REGEX = /^\s*(?:[-•*►▪◦●–—]|\d+[.)])\s+\S/;
 const METRICS_REGEX = /(?<!\d)\d{1,12}(?:\.\d{1,4})?%|(?<!\d)\d{1,12}\+|\$\d{1,12}(?:,\d{3})*(?:\.\d{1,2})?|(?<![\d,])\d{1,12}(?:,\d{3})*[ \t]*(?:users|customers|clients|projects|teams|engineers|requests|ms|x|k|m|million|billion|hrs|hours|days)(?![a-z0-9])/i;
 const PHONE_CANDIDATE_REGEX = /(?<!\d)\+?\d[\d \t().-]{7,20}\d(?!\d)/g;
 const YEAR_RANGE_REGEX = /^(?:19|20)\d{2}[ \t]*[-–—][ \t]*(?:19|20)\d{2}$/;
-const EMAIL_STRIP_REGEX = /^[<([{"']+|[>)\]}"',;:.]+$/g;
-const LEADING_TRIM_REGEX = /^[^\p{L}\p{N}.]+/u;
-const TRAILING_TRIM_REGEX = /[^\p{L}\p{N}+#]+$/u;
+const EMAIL_LEADING_CHARS = new Set(['<', '(', '[', '{', '"', "'"]);
+const EMAIL_TRAILING_CHARS = new Set(['>', ')', ']', '}', '"', "'", ',', ';', ':', '.']);
+const LEADING_KEEP_CHAR_REGEX = /[\p{L}\p{N}.]/u;
+const TRAILING_KEEP_CHAR_REGEX = /[\p{L}\p{N}+#]/u;
 const TOKEN_SPLIT_REGEX = /[^\p{L}\p{N}\s+#./-]+/gu;
 const HAS_ALNUM_REGEX = /[\p{L}\p{N}]/u;
 const DOTNET_TOKEN_REGEX = /^\.net\d*$/;
 const MAX_TOKEN_LENGTH = 64;
+const MAX_EMAIL_CANDIDATE_LENGTH = 320;
+const MAX_RAW_TOKEN_LENGTH = 256;
+
+function stripEmailEdges(part) {
+  let start = 0;
+  let end = part.length;
+  while (start < end && EMAIL_LEADING_CHARS.has(part[start])) start += 1;
+  while (end > start && EMAIL_TRAILING_CHARS.has(part[end - 1])) end -= 1;
+  return part.slice(start, end);
+}
+
+function trimTokenEdges(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end) {
+    const cp = str.codePointAt(start);
+    const ch = String.fromCodePoint(cp);
+    if (LEADING_KEEP_CHAR_REGEX.test(ch)) break;
+    start += cp > 0xffff ? 2 : 1;
+  }
+  while (end > start) {
+    let charStart = end - 1;
+    if (charStart > start) {
+      const low = str.charCodeAt(charStart);
+      const high = str.charCodeAt(charStart - 1);
+      if (low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff) {
+        charStart -= 1;
+      }
+    }
+    const ch = str.slice(charStart, end);
+    if (TRAILING_KEEP_CHAR_REGEX.test(ch)) break;
+    end = charStart;
+  }
+  return str.slice(start, end);
+}
+
+function trimLeadingDots(str) {
+  let start = 0;
+  while (start < str.length && str.charCodeAt(start) === 0x2e) start += 1;
+  return start === 0 ? str : str.slice(start);
+}
+
+function trimTrailingDots(str) {
+  let end = str.length;
+  while (end > 0 && str.charCodeAt(end - 1) === 0x2e) end -= 1;
+  return end === str.length ? str : str.slice(0, end);
+}
 
 function hasEmailAddress(text) {
   if (!text || !text.includes('@')) return false;
   const parts = text.split(/\s+/);
   for (const part of parts) {
-    if (!part.includes('@')) continue;
-    const cleaned = part.replace(EMAIL_STRIP_REGEX, '');
+    if (!part.includes('@') || part.length > MAX_EMAIL_CANDIDATE_LENGTH) continue;
+    const cleaned = stripEmailEdges(part);
     if (cleaned.length <= 254 && isValidEmail(cleaned)) {
       return true;
     }
@@ -105,13 +153,14 @@ function hasPhoneNumber(text) {
 
 function normalizeToken(raw) {
   // Strip leading/trailing punctuation (including leading #) while keeping internal +, #, ., /, - (e.g. c++, c#, node.js, ci/cd)
+  if (!raw || raw.length > MAX_RAW_TOKEN_LENGTH) return '';
   let token = raw.toLowerCase().trim();
-  token = token.replace(LEADING_TRIM_REGEX, '').replace(TRAILING_TRIM_REGEX, '');
+  token = trimTokenEdges(token);
   // Drop leading dot unless it's a known tech like ".net" or ".net8"
   if (token.startsWith('.') && !DOTNET_TOKEN_REGEX.test(token)) {
-    token = token.replace(/^\.+/, '');
+    token = trimLeadingDots(token);
   }
-  token = token.replace(/\.+$/g, '');
+  token = trimTrailingDots(token);
   if (!token || token.length > MAX_TOKEN_LENGTH || !HAS_ALNUM_REGEX.test(token)) {
     return '';
   }

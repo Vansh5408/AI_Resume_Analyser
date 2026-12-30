@@ -17,13 +17,7 @@ import Analytics from './pages/Analytics';
 import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
 
-const WORKSPACE_PREFIXES = [
-  '/dashboard',
-  '/resume-analyzer',
-  '/interview',
-  '/analytics',
-  '/profile',
-];
+import { WORKSPACE_PREFIXES } from './constants/options';
 
 function isWorkspacePath(pathname) {
   return WORKSPACE_PREFIXES.some(
@@ -33,11 +27,12 @@ function isWorkspacePath(pathname) {
 
 export default function App() {
   const location = useLocation();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { pathname } = location;
 
   const isAuthPage = pathname === '/login' || pathname === '/register';
   const showWorkspaceShell = isWorkspacePath(pathname) || (isAuthenticated && pathname !== '/' && !isAuthPage);
+  const workspaceKey = user?.id || user?._id || 'anon';
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
@@ -48,7 +43,7 @@ export default function App() {
 
       {showWorkspaceShell ? (
         <ProtectedRoute>
-          <AppShell>
+          <AppShell key={workspaceKey}>
             <AnimatePresence mode="wait">
               <Routes location={location} key={location.pathname}>
                 <Route path="/dashboard" element={<Dashboard />} />

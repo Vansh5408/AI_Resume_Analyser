@@ -28,6 +28,10 @@ export default function Navbar() {
 
   useEffect(() => {
     setMobileOpen(false);
+    if (mobileScrollTimerRef.current !== null) {
+      window.clearTimeout(mobileScrollTimerRef.current);
+      mobileScrollTimerRef.current = null;
+    }
   }, [pathname]);
 
   useEffect(() => {
