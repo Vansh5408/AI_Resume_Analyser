@@ -17,7 +17,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage } from '../services/api';
-import { ROLES, LEVELS, getPasswordStrength, getUtf8ByteLength } from '../constants/options';
+import {
+  ROLES,
+  LEVELS,
+  getPasswordStrength,
+  getUtf8ByteLength,
+  isValidEmail,
+  isWeakPassword,
+} from '../constants/options';
 import BrandMark from '../components/BrandMark';
 import ScoreRing from '../components/ScoreRing';
 import Spinner from '../components/Spinner';
@@ -51,18 +58,18 @@ export default function Register() {
     e.preventDefault();
     setError('');
 
-    const trimmedName = name.trim();
+    const trimmedName = name.trim().replace(/\s+/g, ' ');
     const trimmedEmail = email.trim();
 
     if (!trimmedName || !trimmedEmail || !password) {
       setError('Name, email, and password are required.');
       return;
     }
-    if (trimmedName.length < 2) {
-      setError('Please enter your full name (at least 2 characters).');
+    if (trimmedName.length < 2 || trimmedName.length > 50) {
+      setError('Name must be between 2 and 50 characters.');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    if (!isValidEmail(trimmedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }
@@ -72,6 +79,12 @@ export default function Register() {
     }
     if (getUtf8ByteLength(password) > 72) {
       setError('Password must be 72 bytes or fewer.');
+      return;
+    }
+    if (isWeakPassword(password)) {
+      setError(
+        'Please choose a stronger password that is not commonly used or repeating a single character.'
+      );
       return;
     }
     if (password !== confirmPassword) {

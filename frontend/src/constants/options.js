@@ -43,6 +43,42 @@ export function getUtf8ByteLength(value) {
   return new TextEncoder().encode(String(value ?? '')).length;
 }
 
+export const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password1',
+  'password123',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'qwerty123',
+  'letmein123',
+  'admin123',
+  'welcome1',
+  'iloveyou',
+]);
+
+export function isWeakPassword(password) {
+  if (typeof password !== 'string') return true;
+  if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase())) return true;
+  const chars = Array.from(password);
+  return chars.length > 0 && chars.every((ch) => ch === chars[0]);
+}
+
+export function isValidEmail(email) {
+  if (typeof email !== 'string') return false;
+  const trimmed = email.trim();
+  if (trimmed.length === 0 || trimmed.length > 254 || /\s/.test(trimmed)) return false;
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0 || atIdx !== trimmed.lastIndexOf('@')) return false;
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  if (local.startsWith('.') || local.endsWith('.')) return false;
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const lastDot = domain.lastIndexOf('.');
+  if (lastDot <= 0 || domain.length - lastDot - 1 < 2) return false;
+  return true;
+}
+
 export const SECTION_LABELS = {
   hasContact: 'Contact Info',
   hasContactInfo: 'Contact Info',
@@ -178,6 +214,14 @@ export function getPasswordStrength(password) {
       label: '',
       color: 'bg-subtle',
       textClass: 'text-ink-muted',
+    };
+  }
+  if (isWeakPassword(password)) {
+    return {
+      score: 1,
+      label: 'Weak (common or repeated)',
+      color: 'bg-rose-500',
+      textClass: 'text-rose-700 dark:text-rose-400',
     };
   }
   let score = 0;

@@ -74,7 +74,7 @@ export function AuthProvider({ children }) {
   // Sync login/logout across browser tabs
   useEffect(() => {
     const handleStorage = (event) => {
-      if (event.key !== TOKEN_KEY) return;
+      if (event.key !== null && event.key !== TOKEN_KEY) return;
       const nextToken = getStoredToken();
       if (!nextToken) {
         setToken(null);

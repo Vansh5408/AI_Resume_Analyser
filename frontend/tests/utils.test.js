@@ -11,6 +11,9 @@ import { copyTextToClipboard } from '../src/utils/clipboard.js';
 import {
   formatSectionLabel,
   isValidObjectId,
+  isValidEmail,
+  isWeakPassword,
+  getPasswordStrength,
   getUtf8ByteLength,
   clampScore,
   formatDuration,
@@ -158,6 +161,16 @@ describe('frontend utility unit tests', () => {
 
     assert.equal(isValidObjectId('507f1f77bcf86cd799439011'), true);
     assert.equal(isValidObjectId('bad-id'), false);
+    assert.equal(isValidEmail('user@example.com'), true);
+    assert.equal(isValidEmail('a@b.c'), false);
+    assert.equal(isValidEmail('.lead@example.com'), false);
+    assert.equal(isValidEmail('user@example..com'), false);
+    assert.equal(isWeakPassword('password123'), true);
+    assert.equal(isWeakPassword('aaaaaaaaaaaa'), true);
+    assert.equal(isWeakPassword('StrongPass#2026'), false);
+    assert.equal(getPasswordStrength('password123').score, 1);
+    assert.equal(getPasswordStrength('aaaaaaaaaaaa').score, 1);
+    assert.equal(getPasswordStrength('StrongPass#2026').score, 4);
     assert.equal(getUtf8ByteLength('é'.repeat(37)), 74);
     assert.equal(clampScore(150, 100), 100);
     assert.equal(clampScore(NaN, 100), 0);

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage } from '../services/api';
-import { WORKSPACE_PREFIXES } from '../constants/options';
+import { WORKSPACE_PREFIXES, isValidEmail } from '../constants/options';
 import BrandMark from '../components/BrandMark';
 import ScoreRing from '../components/ScoreRing';
 import Spinner from '../components/Spinner';
@@ -58,7 +58,7 @@ export default function Login() {
       setError('Please enter both your email and password.');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    if (!isValidEmail(trimmedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }

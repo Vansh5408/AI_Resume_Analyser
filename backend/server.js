@@ -208,16 +208,18 @@ function createApp() {
     res.on('finish', () => {
       if (req.path === '/api/health' && res.statusCode === 200) return;
       const durationMs = Date.now() - start;
-      console.log(
-        JSON.stringify({
-          level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
-          requestId,
-          method: req.method,
-          path: req.originalUrl.split('?')[0],
-          status: res.statusCode,
-          durationMs,
-        })
-      );
+      const logEntry = {
+        level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
+        requestId,
+        method: req.method,
+        path: req.originalUrl.split('?')[0],
+        status: res.statusCode,
+        durationMs,
+      };
+      if (typeof res.locals?.errorCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(res.locals.errorCode)) {
+        logEntry.code = res.locals.errorCode;
+      }
+      console.log(JSON.stringify(logEntry));
     });
     next();
   });
@@ -305,6 +307,7 @@ function createApp() {
     }
 
     if (err instanceof AppError) {
+      res.locals.errorCode = err.code;
       return res.status(err.statusCode).json({
         success: false,
         message: err.message,

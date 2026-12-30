@@ -22,7 +22,14 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { getApiErrorMessage } from '../services/api';
-import { ROLES, LEVELS, formatDate, getPasswordStrength, getUtf8ByteLength } from '../constants/options';
+import {
+  ROLES,
+  LEVELS,
+  formatDate,
+  getPasswordStrength,
+  getUtf8ByteLength,
+  isWeakPassword,
+} from '../constants/options';
 import Spinner from '../components/Spinner';
 import ErrorBanner from '../components/ErrorBanner';
 import PageTransition from '../components/PageTransition';
@@ -258,6 +265,12 @@ export default function Profile() {
     }
     if (getUtf8ByteLength(newPassword) > 72) {
       setPasswordError('New password must be 72 bytes or fewer.');
+      return;
+    }
+    if (isWeakPassword(newPassword)) {
+      setPasswordError(
+        'Please choose a stronger password that is not commonly used or repeating a single character.'
+      );
       return;
     }
     if (newPassword !== confirmPassword) {

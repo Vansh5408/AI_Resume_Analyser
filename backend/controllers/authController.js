@@ -36,6 +36,15 @@ function isWeakPassword(password) {
   return chars.length > 0 && chars.every((ch) => ch === chars[0]);
 }
 
+function sendError(res, statusCode, code, message) {
+  res.locals.errorCode = code;
+  return res.status(statusCode).json({
+    success: false,
+    message,
+    code,
+  });
+}
+
 function serializeUser(user) {
   return {
     id: user._id.toString(),
@@ -56,81 +65,50 @@ exports.register = async (req, res, next) => {
     const { name, email, password, targetRole = '', experienceLevel = '' } = req.body || {};
 
     if (!isNonEmptyString(name) || !isNonEmptyString(email) || typeof password !== 'string') {
-      return res.status(400).json({
-        success: false,
-        message: 'Name, email, and password are required',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Name, email, and password are required');
     }
 
     const trimmedName = sanitizeSingleLine(name);
     if (trimmedName.length < 2 || trimmedName.length > 50) {
-      return res.status(400).json({
-        success: false,
-        message: 'Name must be between 2 and 50 characters',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Name must be between 2 and 50 characters');
     }
 
     if (!isValidEmail(email)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please enter a valid email address',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Please enter a valid email address');
     }
 
     if (password.length < 8 || password.length > 128) {
-      return res.status(400).json({
-        success: false,
-        message: 'Password must be between 8 and 128 characters',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Password must be between 8 and 128 characters');
     }
 
     if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
-      return res.status(400).json({
-        success: false,
-        message: 'Password must be at most 72 bytes',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Password must be at most 72 bytes');
     }
 
     if (isWeakPassword(password)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please choose a stronger password that is not commonly used or repeating a single character',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Please choose a stronger password that is not commonly used or repeating a single character'
+      );
     }
 
     if (typeof targetRole !== 'string' || (targetRole !== '' && !ROLES.includes(targetRole))) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid target role selection',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid target role selection');
     }
 
     if (
       typeof experienceLevel !== 'string' ||
       (experienceLevel !== '' && !EXPERIENCE_LEVELS.includes(experienceLevel))
     ) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid experience level selection',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid experience level selection');
     }
 
     const normalizedEmail = normalizeEmail(email);
     const existingUser = await User.findOne({ email: normalizedEmail }).lean();
     if (existingUser) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email already registered',
-        code: 'EMAIL_EXISTS',
-      });
+      return sendError(res, 400, 'EMAIL_EXISTS', 'Email already registered');
     }
 
     const user = await User.create({
@@ -150,11 +128,7 @@ exports.register = async (req, res, next) => {
     });
   } catch (error) {
     if (error.code === 11000) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email already registered',
-        code: 'EMAIL_EXISTS',
-      });
+      return sendError(res, 400, 'EMAIL_EXISTS', 'Email already registered');
     }
     return next(error);
   }
@@ -169,27 +143,15 @@ exports.login = async (req, res, next) => {
     const { email, password } = req.body || {};
 
     if (!isNonEmptyString(email) || typeof password !== 'string' || password.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email and password are required',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Email and password are required');
     }
 
     if (email.length > 254) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email must be at most 254 characters',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Email must be at most 254 characters');
     }
 
     if (password.length > 128) {
-      return res.status(400).json({
-        success: false,
-        message: 'Password must be at most 128 characters',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Password must be at most 128 characters');
     }
 
     const normalizedEmail = normalizeEmail(email);
@@ -199,19 +161,16 @@ exports.login = async (req, res, next) => {
 
     if (!user) {
       await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid credentials',
-        code: 'INVALID_CREDENTIALS',
-      });
+      return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
     }
 
     if (user.lockUntil && new Date(user.lockUntil).getTime() > Date.now()) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many failed login attempts. Please try again later.',
-        code: 'ACCOUNT_LOCKED',
-      });
+      return sendError(
+        res,
+        429,
+        'ACCOUNT_LOCKED',
+        'Too many failed login attempts. Please try again later.'
+      );
     }
 
     const isMatch = await user.comparePassword(password);
@@ -247,11 +206,7 @@ exports.login = async (req, res, next) => {
           },
         },
       ]);
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid credentials',
-        code: 'INVALID_CREDENTIALS',
-      });
+      return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
     }
 
     if ((user.failedLoginAttempts || 0) > 0 || user.lockUntil) {
