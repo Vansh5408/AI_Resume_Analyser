@@ -910,7 +910,7 @@ export default function Landing() {
       </section>
 
       {/* 3-STEP WORKFLOW TIMELINE */}
-      <section className="py-20 sm:py-24 border-y border-subtle bg-surface/40">
+      <section id="workflow" className="py-20 sm:py-24 border-y border-subtle bg-surface/40 scroll-mt-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="text-center max-w-2xl mx-auto mb-16">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal/10 border border-teal/20 text-teal text-xs font-mono uppercase tracking-wider font-semibold mb-4">
@@ -965,7 +965,7 @@ export default function Landing() {
       </section>
 
       {/* HONEST TRANSPARENCY SECTION: AI + SMART FALLBACK */}
-      <section className="py-20 sm:py-24">
+      <section id="transparency" className="py-20 sm:py-24 scroll-mt-20">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
           <motion.div
             variants={fadeUp}

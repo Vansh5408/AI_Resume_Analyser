@@ -1,10 +1,19 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BrandMark from './BrandMark';
 
 export default function Footer() {
   const { isAuthenticated } = useAuth();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+
+  const handleSectionClick = (event, id) => {
+    if (pathname !== '/') return;
+    event.preventDefault();
+    navigate(`/#${id}`, { replace: true });
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   return (
     <footer className="no-print mt-auto border-t border-subtle bg-surface/65 backdrop-blur-md">
@@ -35,19 +44,31 @@ export default function Footer() {
             </h3>
             <ul className="space-y-2 text-sm">
               <li>
-                <a href="/#features" className="text-ink-2 hover:text-ink transition-colors">
+                <Link
+                  to="/#features"
+                  onClick={(event) => handleSectionClick(event, 'features')}
+                  className="text-ink-2 hover:text-ink transition-colors"
+                >
                   Features
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="/#workflow" className="text-ink-2 hover:text-ink transition-colors">
+                <Link
+                  to="/#workflow"
+                  onClick={(event) => handleSectionClick(event, 'workflow')}
+                  className="text-ink-2 hover:text-ink transition-colors"
+                >
                   Workflow
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="/#transparency" className="text-ink-2 hover:text-ink transition-colors">
+                <Link
+                  to="/#transparency"
+                  onClick={(event) => handleSectionClick(event, 'transparency')}
+                  className="text-ink-2 hover:text-ink transition-colors"
+                >
                   Scoring Engine
-                </a>
+                </Link>
               </li>
             </ul>
           </div>

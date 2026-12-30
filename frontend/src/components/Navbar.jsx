@@ -7,9 +7,9 @@ import BrandMark from './BrandMark';
 import ThemeToggle from './ThemeToggle';
 
 const MARKETING_LINKS = [
-  { href: '/#features', label: 'Features' },
-  { href: '/#workflow', label: 'How It Works' },
-  { href: '/#transparency', label: 'AI Engine' },
+  { id: 'features', to: '/#features', label: 'Features' },
+  { id: 'workflow', to: '/#workflow', label: 'How It Works' },
+  { id: 'transparency', to: '/#transparency', label: 'AI Engine' },
 ];
 
 export default function Navbar() {
@@ -45,6 +45,24 @@ export default function Navbar() {
     navigate('/');
   };
 
+  const handleSectionClick = (event, item, fromMobile = false) => {
+    if (pathname !== '/') {
+      if (fromMobile) setMobileOpen(false);
+      return;
+    }
+    event.preventDefault();
+    const scrollToTarget = () => {
+      document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    navigate(item.to, { replace: true });
+    if (fromMobile) {
+      setMobileOpen(false);
+      window.setTimeout(scrollToTarget, 220);
+    } else {
+      scrollToTarget();
+    }
+  };
+
   return (
     <header className="no-print sticky top-0 z-50 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
       <nav
@@ -71,13 +89,14 @@ export default function Navbar() {
           {/* Center links */}
           <div className="hidden md:flex items-center gap-1">
             {MARKETING_LINKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
+              <Link
+                key={item.to}
+                to={item.to}
+                onClick={(event) => handleSectionClick(event, item)}
                 className="rounded-lg px-3 py-1.5 text-sm font-medium text-ink-muted hover:text-ink hover:bg-surface-2/70 transition-colors"
               >
                 {item.label}
-              </a>
+              </Link>
             ))}
           </div>
 
@@ -150,14 +169,14 @@ export default function Navbar() {
             >
               <div className="space-y-1 p-3">
                 {MARKETING_LINKS.map((item) => (
-                  <a
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => setMobileOpen(false)}
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={(event) => handleSectionClick(event, item, true)}
                     className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink-2 hover:bg-surface-2 hover:text-ink transition-colors"
                   >
                     {item.label}
-                  </a>
+                  </Link>
                 ))}
 
                 <div className="my-2 border-t border-subtle/70 pt-2 flex flex-col gap-2">
