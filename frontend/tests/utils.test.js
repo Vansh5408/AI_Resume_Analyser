@@ -200,11 +200,38 @@ describe('frontend utility unit tests', () => {
       }
     };
 
-    const insecureProd = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'http://evil.example.com/api' });
-    assert.equal(insecureProd.default.defaults.baseURL, '/api');
+    const errorLogs = [];
+    const origConsoleError = console.error;
+    console.error = (...args) => {
+      errorLogs.push(args.map(String).join(' '));
+    };
+    try {
+      const insecureProd = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'http://evil.example.com/api' });
+      assert.equal(insecureProd.default.defaults.baseURL, '/api');
+      assert.equal(errorLogs.length, 1);
+      assert.match(errorLogs[0], /\[api\] Invalid VITE_API_URL rejected; falling back to \/api\./);
+      assert.ok(!errorLogs[0].includes('evil.example.com'));
 
-    const protoRel = await loadApiWithEnv({ DEV: false, VITE_API_URL: '//evil.example.com/api' });
-    assert.equal(protoRel.default.defaults.baseURL, '/api');
+      errorLogs.length = 0;
+      const protoRel = await loadApiWithEnv({ DEV: false, VITE_API_URL: '//evil.example.com/api' });
+      assert.equal(protoRel.default.defaults.baseURL, '/api');
+      assert.equal(errorLogs.length, 1);
+      assert.match(errorLogs[0], /\[api\] Invalid VITE_API_URL rejected; falling back to \/api\./);
+      assert.ok(!errorLogs[0].includes('evil.example.com'));
+
+      errorLogs.length = 0;
+      const credsProd = await loadApiWithEnv({
+        DEV: false,
+        VITE_API_URL: 'https://user:supersecret@api.example.com/api',
+      });
+      assert.equal(credsProd.default.defaults.baseURL, '/api');
+      assert.equal(errorLogs.length, 1);
+      assert.match(errorLogs[0], /\[api\] Invalid VITE_API_URL rejected; falling back to \/api\./);
+      assert.ok(!errorLogs[0].includes('supersecret'));
+      assert.ok(!errorLogs[0].includes('api.example.com'));
+    } finally {
+      console.error = origConsoleError;
+    }
 
     const originOnly = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://ai-resume-analyser-rugb.onrender.com' });
     assert.equal(originOnly.default.defaults.baseURL, 'https://ai-resume-analyser-rugb.onrender.com/api');
@@ -236,7 +263,8 @@ describe('frontend utility unit tests', () => {
     const sameOriginCfg = reqHandler({ url: 'https://api.example.com/api/auth/me', baseURL: api.defaults.baseURL, headers: {} });
     assert.equal(sameOriginCfg.headers.Authorization, `Bearer ${VALID_JWT}`);
 
-    // Response interceptor ignores 401 on /auth/login, clears token + dispatches event on /apiv2/auth/login (boundary check) and /resume/history
+    // Response interceptor ignores 401 on relative /auth/login and same-origin /api/auth/login,
+    // but clears token + dispatches event on same-origin /auth/login (outside /api), /apiv2/auth/login (boundary check), and /resume/history
     const resReject = api.interceptors.response.handlers[0].rejected;
     await assert.rejects(() =>
       resReject({ response: { status: 401 }, config: { url: '/auth/login', baseURL: api.defaults.baseURL } })
@@ -244,6 +272,20 @@ describe('frontend utility unit tests', () => {
     assert.equal(getStoredToken(), VALID_JWT);
     assert.equal(globalThis.__lastWindowEvent, undefined);
 
+    await assert.rejects(() =>
+      resReject({ response: { status: 401 }, config: { url: 'https://api.example.com/api/auth/login', baseURL: api.defaults.baseURL } })
+    );
+    assert.equal(getStoredToken(), VALID_JWT);
+    assert.equal(globalThis.__lastWindowEvent, undefined);
+
+    await assert.rejects(() =>
+      resReject({ response: { status: 401 }, config: { url: 'https://api.example.com/auth/login', baseURL: api.defaults.baseURL } })
+    );
+    assert.equal(getStoredToken(), null);
+    assert.equal(globalThis.__lastWindowEvent?.type, 'auth:unauthorized');
+
+    setStoredToken(VALID_JWT);
+    delete globalThis.__lastWindowEvent;
     await assert.rejects(() =>
       resReject({ response: { status: 401 }, config: { url: 'https://api.example.com/apiv2/auth/login', baseURL: api.defaults.baseURL } })
     );

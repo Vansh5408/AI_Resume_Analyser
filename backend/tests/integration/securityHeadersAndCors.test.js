@@ -62,6 +62,7 @@ describe('security headers, CORS, health, payload limits & error redaction', () 
 
   it('enforces CORS allowlist and credentials: false', async () => {
     const allowedOrigins = [
+      'http://localhost:3000',
       'http://localhost:5173',
       'https://ai-resume-analyser-silk-theta.vercel.app',
       'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app',
@@ -115,6 +116,69 @@ describe('security headers, CORS, health, payload limits & error redaction', () 
       assert.equal(denied.status, 403);
       const body = await denied.json();
       assert.equal(body.code, 'CORS_DENIED');
+    }
+  });
+
+  it('denies localhost origins in production while keeping explicit Vercel https:// origins allowed', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevFrontendUrl = process.env.FRONTEND_URL;
+    let prodSrv;
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.FRONTEND_URL = 'https://app.example.com';
+      prodSrv = await startTestApp(createApp());
+
+      for (const devOrigin of ['http://localhost:3000', 'http://localhost:5173']) {
+        const denied = await fetch(`${prodSrv.baseUrl}/api/health`, {
+          headers: { Origin: devOrigin },
+        });
+        assert.equal(denied.status, 403, `expected 403 for dev origin ${devOrigin} in production`);
+        assert.equal((await denied.json()).code, 'CORS_DENIED');
+
+        const deniedPreflight = await fetch(`${prodSrv.baseUrl}/api/auth/register`, {
+          method: 'OPTIONS',
+          headers: {
+            Origin: devOrigin,
+            'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'Content-Type, Authorization',
+          },
+        });
+        assert.equal(
+          deniedPreflight.status,
+          403,
+          `expected 403 preflight for dev origin ${devOrigin} in production`
+        );
+        assert.equal((await deniedPreflight.json()).code, 'CORS_DENIED');
+      }
+
+      for (const prodOrigin of [
+        'https://ai-resume-analyser-silk-theta.vercel.app',
+        'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app',
+      ]) {
+        const preflight = await fetch(`${prodSrv.baseUrl}/api/auth/register`, {
+          method: 'OPTIONS',
+          headers: {
+            Origin: prodOrigin,
+            'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'Content-Type, Authorization',
+          },
+        });
+        assert.equal(preflight.status, 204, `expected 204 preflight for ${prodOrigin} in production`);
+        assert.equal(preflight.headers.get('access-control-allow-origin'), prodOrigin);
+        assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
+      }
+    } finally {
+      if (prodSrv) await prodSrv.close();
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+      if (prevFrontendUrl === undefined) {
+        delete process.env.FRONTEND_URL;
+      } else {
+        process.env.FRONTEND_URL = prevFrontendUrl;
+      }
     }
   });
 

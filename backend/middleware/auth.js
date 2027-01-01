@@ -69,8 +69,8 @@ const protect = async (req, res, next) => {
     });
   }
 
-  const jwtSecret = process.env.JWT_SECRET;
-  if (!jwtSecret || !jwtSecret.trim()) {
+  const jwtSecret = (process.env.JWT_SECRET || '').trim();
+  if (!jwtSecret) {
     return next(
       new AppError('Authentication is not configured on the server', 500, 'AUTH_MISCONFIGURED')
     );
@@ -166,10 +166,14 @@ const protect = async (req, res, next) => {
  * Generate HS256 JWT token carrying iss/aud/jti and the user's current tokenVersion
  */
 const generateToken = (userId, tokenVersion = 0) => {
+  const jwtSecret = (process.env.JWT_SECRET || '').trim();
+  if (!jwtSecret) {
+    throw new AppError('Authentication is not configured on the server', 500, 'AUTH_MISCONFIGURED');
+  }
   const { issuer, audience, expiresIn } = getJwtConfig();
   return jwt.sign(
     { id: String(userId), tokenVersion },
-    process.env.JWT_SECRET,
+    jwtSecret,
     {
       algorithm: 'HS256',
       expiresIn,

@@ -166,16 +166,24 @@ function validateEnv() {
   }
 }
 
-const ALLOWED_CLIENT_ORIGINS = [
-  'http://localhost:5173',
+const ALLOWED_PROD_CLIENT_ORIGINS = [
   'https://ai-resume-analyser-silk-theta.vercel.app',
   'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app',
 ];
 
+const ALLOWED_DEV_CLIENT_ORIGINS = [
+  'http://localhost:3000',
+  'http://localhost:5173',
+];
+
 function buildCorsOptionsDelegate() {
   const isProd = process.env.NODE_ENV === 'production';
+  // FRONTEND_URL validation remains strict https://-only in production.
   const envOrigins = validateFrontendOrigins(process.env.FRONTEND_URL, isProd);
-  const allowedOrigins = Array.from(new Set([...ALLOWED_CLIENT_ORIGINS, ...envOrigins]));
+  const defaultOrigins = isProd
+    ? ALLOWED_PROD_CLIENT_ORIGINS
+    : [...ALLOWED_PROD_CLIENT_ORIGINS, ...ALLOWED_DEV_CLIENT_ORIGINS];
+  const allowedOrigins = Array.from(new Set([...defaultOrigins, ...envOrigins]));
 
   return (req, callback) => {
     const options = {

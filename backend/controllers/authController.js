@@ -340,22 +340,26 @@ exports.updateProfile = async (req, res, next) => {
     if (name !== undefined) {
       const sanitizedName = sanitizeSingleLine(name);
       if (!sanitizedName || sanitizedName.length < 2 || sanitizedName.length > 50) {
-        return res.status(400).json({
-          success: false,
-          message: 'Name must be between 2 and 50 characters',
-          code: 'VALIDATION_ERROR',
-        });
+        return sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Name must be between 2 and 50 characters',
+          { field: 'name', reason: 'invalid_name_length' }
+        );
       }
       updates.name = sanitizedName;
     }
 
     if (targetRole !== undefined) {
       if (typeof targetRole !== 'string' || (targetRole !== '' && !ROLES.includes(targetRole))) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid target role selection',
-          code: 'VALIDATION_ERROR',
-        });
+        return sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Invalid target role selection',
+          { field: 'targetRole', reason: 'invalid_target_role' }
+        );
       }
       updates.targetRole = targetRole;
     }
@@ -365,21 +369,25 @@ exports.updateProfile = async (req, res, next) => {
         typeof experienceLevel !== 'string' ||
         (experienceLevel !== '' && !EXPERIENCE_LEVELS.includes(experienceLevel))
       ) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid experience level selection',
-          code: 'VALIDATION_ERROR',
-        });
+        return sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Invalid experience level selection',
+          { field: 'experienceLevel', reason: 'invalid_experience_level' }
+        );
       }
       updates.experienceLevel = experienceLevel;
     }
 
     if (Object.keys(updates).length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'No valid profile fields provided to update',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'No valid profile fields provided to update',
+        { reason: 'no_valid_fields' }
+      );
     }
 
     const updatedUser = await User.findByIdAndUpdate(
@@ -389,11 +397,13 @@ exports.updateProfile = async (req, res, next) => {
     );
 
     if (!updatedUser) {
-      return res.status(404).json({
-        success: false,
-        message: 'User not found',
-        code: 'NOT_FOUND',
-      });
+      return sendError(
+        res,
+        404,
+        'NOT_FOUND',
+        'User not found',
+        { reason: 'user_not_found' }
+      );
     }
 
     return res.json({
@@ -415,78 +425,97 @@ exports.changePassword = async (req, res, next) => {
     const { currentPassword, newPassword } = req.body || {};
 
     if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
-      return res.status(400).json({
-        success: false,
-        message: 'Current password and new password are required',
-        code: 'VALIDATION_ERROR',
-      });
+      const missingField = typeof currentPassword !== 'string' ? 'currentPassword' : 'newPassword';
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Current password and new password are required',
+        { field: missingField, reason: 'missing_required' }
+      );
     }
 
     if (currentPassword.length > 128) {
-      return res.status(400).json({
-        success: false,
-        message: 'Current password must be at most 128 characters',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Current password must be at most 128 characters',
+        { field: 'currentPassword', reason: 'invalid_password_length' }
+      );
     }
 
     if (newPassword.length < 8 || newPassword.length > 128) {
-      return res.status(400).json({
-        success: false,
-        message: 'New password must be between 8 and 128 characters',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'New password must be between 8 and 128 characters',
+        { field: 'newPassword', reason: 'invalid_password_length' }
+      );
     }
 
     if (Buffer.byteLength(newPassword, 'utf8') > MAX_PASSWORD_BYTES) {
-      return res.status(400).json({
-        success: false,
-        message: 'New password must be at most 72 bytes',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'New password must be at most 72 bytes',
+        { field: 'newPassword', reason: 'password_too_many_bytes' }
+      );
     }
 
     if (isWeakPassword(newPassword)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please choose a stronger password that is not commonly used or repeating a single character',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Please choose a stronger password that is not commonly used or repeating a single character',
+        { field: 'newPassword', reason: 'weak_password' }
+      );
     }
 
     if (currentPassword === newPassword) {
-      return res.status(400).json({
-        success: false,
-        message: 'New password must be different from your current password',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'New password must be different from your current password',
+        { field: 'newPassword', reason: 'same_as_current_password' }
+      );
     }
 
     const user = await User.findById(req.user._id).select('+password');
     if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: 'User not found',
-        code: 'NOT_FOUND',
-      });
+      return sendError(
+        res,
+        404,
+        'NOT_FOUND',
+        'User not found',
+        { reason: 'user_not_found' }
+      );
     }
 
     const isMatch = await user.comparePassword(currentPassword);
     if (!isMatch) {
-      return res.status(401).json({
-        success: false,
-        message: 'Current password is incorrect',
-        code: 'INVALID_CREDENTIALS',
-      });
+      return sendError(
+        res,
+        401,
+        'INVALID_CREDENTIALS',
+        'Current password is incorrect',
+        { field: 'currentPassword', reason: 'incorrect_current_password' }
+      );
     }
 
     const isSameAsCurrent = await user.comparePassword(newPassword);
     if (isSameAsCurrent) {
-      return res.status(400).json({
-        success: false,
-        message: 'New password must be different from your current password',
-        code: 'VALIDATION_ERROR',
-      });
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'New password must be different from your current password',
+        { field: 'newPassword', reason: 'same_as_current_password' }
+      );
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 12);

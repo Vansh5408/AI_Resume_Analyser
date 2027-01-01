@@ -12,9 +12,7 @@ function resolveApiBaseUrl(rawValue) {
   if (!raw) return '/api';
 
   if (CONTROL_CHAR_REGEX.test(raw) || raw.includes('\\') || raw.startsWith('//')) {
-    if (import.meta.env.DEV) {
-      console.warn('Invalid VITE_API_URL rejected; falling back to /api.');
-    }
+    console.error('[api] Invalid VITE_API_URL rejected; falling back to /api.');
     return '/api';
   }
 
@@ -42,9 +40,7 @@ function resolveApiBaseUrl(rawValue) {
     }
     return normalized;
   } catch {
-    if (import.meta.env.DEV) {
-      console.warn('Unsafe or malformed VITE_API_URL rejected; falling back to /api.');
-    }
+    console.error('[api] Invalid VITE_API_URL rejected; falling back to /api.');
     return '/api';
   }
 }
@@ -70,14 +66,21 @@ function getRelativeApiPathname(requestUrl, baseUrl) {
   try {
     const originFallback = typeof window !== 'undefined' ? window.location.origin : 'https://localhost';
     const resolvedBase = new URL(baseUrl, originFallback);
-    const resolvedUrl = new URL(raw, `${resolvedBase.href.replace(/\/+$/, '')}/`);
+    const baseWithSlash = `${resolvedBase.origin}${resolvedBase.pathname.replace(/\/+$/, '')}/`;
+    const isAbsolute = SCHEME_PREFIX_REGEX.test(raw) || raw.startsWith('//');
+    const target = !isAbsolute && raw.startsWith('/') ? raw.replace(/^\/+/, '') : raw;
+    const resolvedUrl = new URL(target, baseWithSlash);
     if (resolvedUrl.origin !== resolvedBase.origin) {
       return '';
     }
     const basePath = resolvedBase.pathname.replace(/\/+$/, '');
     const fullPath = resolvedUrl.pathname.replace(/\/+$/, '');
-    if (basePath && (fullPath === basePath || fullPath.startsWith(`${basePath}/`))) {
-      return fullPath.slice(basePath.length) || '/';
+    if (basePath) {
+      if (fullPath === basePath) return '/';
+      if (fullPath.startsWith(`${basePath}/`)) {
+        return fullPath.slice(basePath.length) || '/';
+      }
+      return '';
     }
     return fullPath || '/';
   } catch {
