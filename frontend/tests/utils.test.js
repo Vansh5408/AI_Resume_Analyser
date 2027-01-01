@@ -214,6 +214,14 @@ describe('frontend utility unit tests', () => {
 
     const withApi = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://ai-resume-analyser-rugb.onrender.com/api' });
     assert.equal(withApi.default.defaults.baseURL, 'https://ai-resume-analyser-rugb.onrender.com/api');
+    assert.equal(
+      originOnly.default.getUri({ url: '/auth/register' }),
+      'https://ai-resume-analyser-rugb.onrender.com/api/auth/register'
+    );
+    assert.equal(
+      withApi.default.getUri({ url: '/auth/register' }),
+      'https://ai-resume-analyser-rugb.onrender.com/api/auth/register'
+    );
 
     const goodProd = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://api.example.com/api/' });
     const api = goodProd.default;

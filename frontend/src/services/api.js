@@ -51,6 +51,10 @@ function resolveApiBaseUrl(rawValue) {
 
 const API_BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_URL);
 
+if (import.meta.env.DEV) {
+  console.info('[api] Base URL:', API_BASE_URL);
+}
+
 function getExpectedApiOrigin(baseUrl) {
   if (typeof window === 'undefined') return null;
   try {
@@ -112,6 +116,17 @@ api.interceptors.request.use((config) => {
   const targetBase = config.baseURL || API_BASE_URL;
   if (token && isAllowedAuthTarget(config.url, targetBase)) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (import.meta.env.DEV && config.url) {
+    const method = String(config.method || 'GET').toUpperCase();
+    try {
+      const originFallback = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+      const combined = api.getUri({ baseURL: targetBase, url: config.url });
+      const resolvedTarget = new URL(combined, originFallback);
+      console.info(`[api] ${method} ${resolvedTarget.origin}${resolvedTarget.pathname}`);
+    } catch {
+      // Ignore malformed URL logging in development
+    }
   }
   return config;
 });
