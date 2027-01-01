@@ -166,9 +166,16 @@ function validateEnv() {
   }
 }
 
+const ALLOWED_CLIENT_ORIGINS = [
+  'http://localhost:5173',
+  'https://ai-resume-analyser-silk-theta.vercel.app',
+  'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app',
+];
+
 function buildCorsOptionsDelegate() {
   const isProd = process.env.NODE_ENV === 'production';
-  const allowedOrigins = validateFrontendOrigins(process.env.FRONTEND_URL, isProd);
+  const envOrigins = validateFrontendOrigins(process.env.FRONTEND_URL, isProd);
+  const allowedOrigins = Array.from(new Set([...ALLOWED_CLIENT_ORIGINS, ...envOrigins]));
 
   return (req, callback) => {
     const options = {
@@ -190,6 +197,7 @@ function buildCorsOptionsDelegate() {
       credentials: false,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
+      optionsSuccessStatus: 204,
     };
     return callback(null, options);
   };
@@ -252,7 +260,9 @@ function createApp() {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
-  app.use(cors(buildCorsOptionsDelegate()));
+  const corsMiddleware = cors(buildCorsOptionsDelegate());
+  app.use(corsMiddleware);
+  app.options('*', corsMiddleware);
 
   // Disable caching on all API responses to protect authenticated PII/tokens
   app.use('/api', (_req, res, next) => {

@@ -61,12 +61,48 @@ describe('security headers, CORS, health, payload limits & error redaction', () 
   });
 
   it('enforces CORS allowlist and credentials: false', async () => {
-    const allowedRes = await fetch(`${srv.baseUrl}/api/health`, {
-      headers: { Origin: 'https://app.example.com' },
+    const allowedOrigins = [
+      'http://localhost:5173',
+      'https://ai-resume-analyser-silk-theta.vercel.app',
+      'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app',
+      'https://app.example.com',
+    ];
+    for (const origin of allowedOrigins) {
+      const allowedRes = await fetch(`${srv.baseUrl}/api/health`, {
+        headers: { Origin: origin },
+      });
+      assert.equal(allowedRes.status, 200, `expected 200 for allowed origin ${origin}`);
+      assert.equal(allowedRes.headers.get('access-control-allow-origin'), origin);
+      assert.equal(allowedRes.headers.get('access-control-allow-credentials'), null);
+
+      const preflight = await fetch(`${srv.baseUrl}/api/auth/register`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type, Authorization',
+        },
+      });
+      assert.equal(preflight.status, 204, `expected 204 preflight for ${origin}`);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+      assert.match(preflight.headers.get('access-control-allow-methods') || '', /\bPOST\b/);
+      assert.match(preflight.headers.get('access-control-allow-headers') || '', /Content-Type/i);
+      assert.match(preflight.headers.get('access-control-allow-headers') || '', /Authorization/i);
+    }
+
+    const regPost = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     });
-    assert.equal(allowedRes.status, 200);
-    assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://app.example.com');
-    assert.equal(allowedRes.headers.get('access-control-allow-credentials'), null);
+    assert.equal(regPost.status, 400);
+    assert.equal(
+      regPost.headers.get('access-control-allow-origin'),
+      'https://ai-resume-analyser-l46g3wxj8-vansh-jindals-projects.vercel.app'
+    );
 
     for (const badOrigin of [
       'https://evil.example.com',
