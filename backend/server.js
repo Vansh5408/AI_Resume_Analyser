@@ -226,6 +226,12 @@ function createApp() {
       if (typeof res.locals?.errorCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(res.locals.errorCode)) {
         logEntry.code = res.locals.errorCode;
       }
+      if (typeof res.locals?.errorField === 'string' && /^[a-zA-Z0-9_]{1,40}$/.test(res.locals.errorField)) {
+        logEntry.field = res.locals.errorField;
+      }
+      if (typeof res.locals?.errorReason === 'string' && /^[a-zA-Z0-9_]{1,64}$/.test(res.locals.errorReason)) {
+        logEntry.reason = res.locals.errorReason;
+      }
       console.log(JSON.stringify(logEntry));
     });
     next();
@@ -389,10 +395,24 @@ function createApp() {
     }
 
     if (err.name === 'ValidationError') {
+      const firstKey =
+        err.errors && typeof err.errors === 'object' ? Object.keys(err.errors)[0] : '';
+      const safeField = /^[a-zA-Z0-9_]{1,40}$/.test(firstKey) ? firstKey : undefined;
+      const rawMsg = safeField && typeof err.errors[safeField]?.message === 'string'
+        ? err.errors[safeField].message.trim()
+        : '';
+      const safeMessage =
+        rawMsg && !rawMsg.includes('Cast ') && !rawMsg.includes('enum value')
+          ? redactSecretPatterns(rawMsg).slice(0, 200)
+          : 'Validation failed. Please check your input.';
+      res.locals.errorCode = 'VALIDATION_ERROR';
+      if (safeField) res.locals.errorField = safeField;
+      res.locals.errorReason = 'mongoose_validation';
       return res.status(400).json({
         success: false,
-        message: 'Validation failed. Please check your input.',
+        message: safeMessage,
         code: 'VALIDATION_ERROR',
+        ...(safeField ? { field: safeField } : {}),
       });
     }
 

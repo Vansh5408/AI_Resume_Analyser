@@ -17,6 +17,7 @@ applyTestEnv();
 installOpenAiStub();
 
 const User = require('../../models/User');
+const { register: registerController } = require('../../controllers/authController');
 const { createApp } = require('../../server');
 
 describe('auth, JWT, lockout, profile & password integration tests', () => {
@@ -81,7 +82,51 @@ describe('auth, JWT, lockout, profile & password integration tests', () => {
       const { res, json } = await registerAndLogin(srv.baseUrl, { password });
       assert.equal(res.status, 400, `expected 400 for weak/invalid password len=${password.length}`);
       assert.equal(json.code, 'VALIDATION_ERROR');
+      assert.equal(json.field, 'password');
     }
+
+    // Verify targetRole / experienceLevel field-level validation without consuming the 10/15m registerLimiter budget
+    const callRegister = async (body) => {
+      const res = {
+        statusCode: 200,
+        locals: {},
+        body: null,
+        status(code) {
+          this.statusCode = code;
+          return this;
+        },
+        json(payload) {
+          this.body = payload;
+          return this;
+        },
+      };
+      await registerController({ body }, res, (err) => {
+        throw err;
+      });
+      return res;
+    };
+
+    const badRole = await callRegister({
+      name: 'QA Tester',
+      email: 'role-check@example.com',
+      password: 'StrongPassword#2027!',
+      targetRole: 'Unknown Role',
+    });
+    assert.equal(badRole.statusCode, 400);
+    assert.equal(badRole.body.code, 'VALIDATION_ERROR');
+    assert.equal(badRole.body.field, 'targetRole');
+    assert.equal(badRole.locals.errorReason, 'invalid_target_role');
+
+    const badLevel = await callRegister({
+      name: 'QA Tester',
+      email: 'level-check@example.com',
+      password: 'StrongPassword#2027!',
+      experienceLevel: 'Junior',
+    });
+    assert.equal(badLevel.statusCode, 400);
+    assert.equal(badLevel.body.code, 'VALIDATION_ERROR');
+    assert.equal(badLevel.body.field, 'experienceLevel');
+    assert.equal(badLevel.locals.errorReason, 'invalid_experience_level');
   });
 
   it('pins JWT HS256/iss/aud/jti/tokenVersion and rejects alg:none, tampered, or missing tokenVersion', async () => {

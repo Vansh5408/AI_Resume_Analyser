@@ -250,5 +250,17 @@ describe('frontend utility unit tests', () => {
       goodProd.getApiErrorMessage({ response: { status: 400, data: { message: 'x'.repeat(500) } } }, 'Fallback').length,
       300
     );
+    assert.match(
+      goodProd.getApiErrorMessage({ response: { status: 405, data: '' } }, 'Fallback'),
+      /VITE_API_URL/
+    );
+    assert.match(
+      goodProd.getApiErrorMessage({ response: { status: 404, data: {} } }, 'Fallback'),
+      /404/
+    );
+    assert.match(
+      goodProd.getApiErrorMessage({ response: { status: 403, data: {} } }, 'Fallback'),
+      /CORS/
+    );
   });
 });

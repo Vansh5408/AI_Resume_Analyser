@@ -36,13 +36,23 @@ function isWeakPassword(password) {
   return chars.length > 0 && chars.every((ch) => ch === chars[0]);
 }
 
-function sendError(res, statusCode, code, message) {
+function sendError(res, statusCode, code, message, meta = {}) {
   res.locals.errorCode = code;
-  return res.status(statusCode).json({
+  if (typeof meta.field === 'string' && /^[a-zA-Z0-9_]{1,40}$/.test(meta.field)) {
+    res.locals.errorField = meta.field;
+  }
+  if (typeof meta.reason === 'string' && /^[a-zA-Z0-9_]{1,64}$/.test(meta.reason)) {
+    res.locals.errorReason = meta.reason;
+  }
+  const payload = {
     success: false,
     message,
     code,
-  });
+  };
+  if (code === 'VALIDATION_ERROR' && meta.field) {
+    payload.field = meta.field;
+  }
+  return res.status(statusCode).json(payload);
 }
 
 function serializeUser(user) {
@@ -65,24 +75,59 @@ exports.register = async (req, res, next) => {
     const { name, email, password, targetRole = '', experienceLevel = '' } = req.body || {};
 
     if (!isNonEmptyString(name) || !isNonEmptyString(email) || typeof password !== 'string') {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Name, email, and password are required');
+      const missingField = !isNonEmptyString(name)
+        ? 'name'
+        : !isNonEmptyString(email)
+          ? 'email'
+          : 'password';
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Name, email, and password are required',
+        { field: missingField, reason: 'missing_required' }
+      );
     }
 
     const trimmedName = sanitizeSingleLine(name);
     if (trimmedName.length < 2 || trimmedName.length > 50) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Name must be between 2 and 50 characters');
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Name must be between 2 and 50 characters',
+        { field: 'name', reason: 'invalid_name_length' }
+      );
     }
 
     if (!isValidEmail(email)) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Please enter a valid email address');
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Please enter a valid email address',
+        { field: 'email', reason: 'invalid_email' }
+      );
     }
 
     if (password.length < 8 || password.length > 128) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Password must be between 8 and 128 characters');
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Password must be between 8 and 128 characters',
+        { field: 'password', reason: 'invalid_password_length' }
+      );
     }
 
     if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Password must be at most 72 bytes');
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Password must be at most 72 bytes',
+        { field: 'password', reason: 'password_too_many_bytes' }
+      );
     }
 
     if (isWeakPassword(password)) {
@@ -90,25 +135,44 @@ exports.register = async (req, res, next) => {
         res,
         400,
         'VALIDATION_ERROR',
-        'Please choose a stronger password that is not commonly used or repeating a single character'
+        'Please choose a stronger password that is not commonly used or repeating a single character',
+        { field: 'password', reason: 'weak_password' }
       );
     }
 
     if (typeof targetRole !== 'string' || (targetRole !== '' && !ROLES.includes(targetRole))) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid target role selection');
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Invalid target role selection',
+        { field: 'targetRole', reason: 'invalid_target_role' }
+      );
     }
 
     if (
       typeof experienceLevel !== 'string' ||
       (experienceLevel !== '' && !EXPERIENCE_LEVELS.includes(experienceLevel))
     ) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid experience level selection');
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'Invalid experience level selection',
+        { field: 'experienceLevel', reason: 'invalid_experience_level' }
+      );
     }
 
     const normalizedEmail = normalizeEmail(email);
     const existingUser = await User.findOne({ email: normalizedEmail }).lean();
     if (existingUser) {
-      return sendError(res, 400, 'EMAIL_EXISTS', 'Email already registered');
+      return sendError(
+        res,
+        400,
+        'EMAIL_EXISTS',
+        'Email already registered',
+        { field: 'email', reason: 'duplicate_email' }
+      );
     }
 
     const user = await User.create({
@@ -128,7 +192,13 @@ exports.register = async (req, res, next) => {
     });
   } catch (error) {
     if (error.code === 11000) {
-      return sendError(res, 400, 'EMAIL_EXISTS', 'Email already registered');
+      return sendError(
+        res,
+        400,
+        'EMAIL_EXISTS',
+        'Email already registered',
+        { field: 'email', reason: 'duplicate_key_index' }
+      );
     }
     return next(error);
   }

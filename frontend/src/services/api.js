@@ -148,7 +148,20 @@ export function getApiErrorMessage(err, fallback = 'Something went wrong. Please
   if (typeof msg === 'string' && msg.trim()) {
     return msg.trim().slice(0, 300);
   }
-  return fallback;
+  switch (err.response.status) {
+    case 400:
+      return 'Invalid request data (HTTP 400). Please check your inputs and try again.';
+    case 403:
+      return 'Request blocked by server policy (HTTP 403). Verify CORS / FRONTEND_URL configuration.';
+    case 404:
+      return 'API endpoint not found (HTTP 404). Verify the backend is live and VITE_API_URL is configured.';
+    case 405:
+      return 'API endpoint rejected this request (HTTP 405). Verify VITE_API_URL points to the backend API.';
+    case 429:
+      return 'Too many requests. Please wait a few minutes and try again.';
+    default:
+      return fallback;
+  }
 }
 
 export default api;

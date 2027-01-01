@@ -116,7 +116,7 @@ export function AuthProvider({ children }) {
   const register = useCallback(
     async ({ name, email, password, targetRole, experienceLevel }) => {
       const payload = {
-        name: name.trim(),
+        name: name.trim().replace(/\s+/g, ' '),
         email: email.trim().toLowerCase(),
         password,
       };
