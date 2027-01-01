@@ -10,6 +10,7 @@ const {
   normalizeEmail,
   sanitizeSingleLine,
 } = require('../utils/constants');
+const { verifyUnsubscribeToken } = require('../utils/unsubscribeToken');
 
 // Dummy hash used to equalize timing when a login email does not exist
 const DUMMY_PASSWORD_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEeO1uF6H1y4g9xP/j4j5t0qT7nJ4H8hX8K';
@@ -62,6 +63,7 @@ function serializeUser(user) {
     email: user.email,
     targetRole: user.targetRole || '',
     experienceLevel: user.experienceLevel || '',
+    emailRemindersEnabled: user.emailRemindersEnabled !== false,
     createdAt: user.createdAt,
   };
 }
@@ -330,11 +332,11 @@ exports.logout = async (req, res, next) => {
 
 /**
  * @route   PATCH /api/auth/profile
- * @desc    Update name, targetRole, or experienceLevel
+ * @desc    Update name, targetRole, experienceLevel, or emailRemindersEnabled
  */
 exports.updateProfile = async (req, res, next) => {
   try {
-    const { name, targetRole, experienceLevel } = req.body || {};
+    const { name, targetRole, experienceLevel, emailRemindersEnabled } = req.body || {};
     const updates = {};
 
     if (name !== undefined) {
@@ -378,6 +380,20 @@ exports.updateProfile = async (req, res, next) => {
         );
       }
       updates.experienceLevel = experienceLevel;
+    }
+
+    if (emailRemindersEnabled !== undefined) {
+      if (typeof emailRemindersEnabled !== 'boolean') {
+        return sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Email reminders preference must be a boolean',
+          { field: 'emailRemindersEnabled', reason: 'invalid_email_reminders_enabled' }
+        );
+      }
+      updates.emailRemindersEnabled = emailRemindersEnabled;
+      updates.emailRemindersUpdatedAt = new Date();
     }
 
     if (Object.keys(updates).length === 0) {
@@ -556,6 +572,53 @@ exports.changePassword = async (req, res, next) => {
       token,
       user: serializeUser(updatedUser),
       message: 'Password updated successfully',
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @route   POST /api/auth/unsubscribe
+ * @desc    Unsubscribe from daily reminder emails via signed token (supports RFC 8058 one-click POST)
+ */
+exports.unsubscribeEmailReminders = async (req, res, next) => {
+  try {
+    const bodyToken = req.body?.token;
+    const queryToken = req.query?.token;
+    const rawToken =
+      bodyToken !== undefined
+        ? typeof bodyToken === 'string'
+          ? bodyToken.trim()
+          : ''
+        : typeof queryToken === 'string'
+          ? queryToken.trim()
+          : '';
+
+    const verified = verifyUnsubscribeToken(rawToken);
+    if (!verified) {
+      return sendError(
+        res,
+        400,
+        'INVALID_UNSUBSCRIBE_TOKEN',
+        'Invalid or expired unsubscribe token',
+        { field: 'token', reason: 'invalid_or_expired_token' }
+      );
+    }
+
+    await User.updateOne(
+      { _id: verified.userId },
+      {
+        $set: {
+          emailRemindersEnabled: false,
+          emailRemindersUpdatedAt: new Date(),
+        },
+      }
+    );
+
+    return res.json({
+      success: true,
+      message: 'You have been unsubscribed from daily reminder emails.',
     });
   } catch (error) {
     return next(error);

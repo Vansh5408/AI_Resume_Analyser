@@ -35,6 +35,8 @@ function redactSecretPatterns(input) {
 
   return raw
     .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]')
+    .replace(/\bxkeysib-[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/\bxsmtpsib-[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
     .replace(/mongodb(?:\+srv)?:\/\/[^\s"'<>]+/gi, 'mongodb://[REDACTED]');
 }

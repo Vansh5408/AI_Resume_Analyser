@@ -79,6 +79,14 @@ const userSchema = new mongoose.Schema(
       min: 0,
       select: false,
     },
+    emailRemindersEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    emailRemindersUpdatedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,

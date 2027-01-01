@@ -14,6 +14,7 @@ const {
 } = require('./middleware/security');
 const { isAiConfigured } = require('./utils/openai');
 const { AppError } = require('./utils/constants');
+const { startCronService, stopCronService } = require('./services/cronService');
 
 // Load backend/.env when present (never overrides platform env vars such as Render's)
 dotenv.config({ path: path.resolve(__dirname, '.env') });
@@ -485,24 +486,37 @@ async function shutdown(signal, exitCode = 0) {
   let finalExitCode = exitCode;
 
   try {
-    if (server) {
-      const activeServer = server;
-      await new Promise((resolve) => {
-        closeAllTimer = setTimeout(() => {
-          activeServer.closeAllConnections?.();
-        }, 5000);
-        closeAllTimer.unref();
-
-        activeServer.close((err) => {
-          if (err) {
-            console.error('Error closing HTTP server:', err.message);
-            finalExitCode = 1;
-          }
-          resolve();
-        });
-        activeServer.closeIdleConnections?.();
+    const cronStopPromise = Promise.resolve()
+      .then(() => stopCronService(4000))
+      .catch((err) => {
+        console.error(
+          'Error stopping cron service:',
+          redactSecretPatterns(err?.message || String(err))
+        );
       });
-    }
+
+    const httpClosePromise = server
+      ? (() => {
+          const activeServer = server;
+          return new Promise((resolve) => {
+            closeAllTimer = setTimeout(() => {
+              activeServer.closeAllConnections?.();
+            }, 5000);
+            closeAllTimer.unref();
+
+            activeServer.close((err) => {
+              if (err) {
+                console.error('Error closing HTTP server:', err.message);
+                finalExitCode = 1;
+              }
+              resolve();
+            });
+            activeServer.closeIdleConnections?.();
+          });
+        })()
+      : Promise.resolve();
+
+    await Promise.allSettled([httpClosePromise, cronStopPromise]);
     await disconnectDB();
     console.log('Graceful shutdown complete.');
     process.exit(finalExitCode);
@@ -555,6 +569,15 @@ async function startServer() {
     };
     httpServer.once('error', onError);
   });
+
+  try {
+    startCronService();
+  } catch (err) {
+    console.error(
+      'Failed to initialize cron service:',
+      redactSecretPatterns(err?.message || String(err))
+    );
+  }
 
   return server;
 }

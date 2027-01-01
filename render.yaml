@@ -34,3 +34,7 @@ services:
         value: gpt-4o-mini
       - key: FRONTEND_URL
         sync: false
+      - key: ENABLE_CRON_JOBS
+        value: "true"
+      - key: CRON_TIMEZONE
+        value: "UTC"

@@ -7,9 +7,11 @@ const {
   logout,
   updateProfile,
   changePassword,
+  unsubscribeEmailReminders,
 } = require('../controllers/authController');
 const { protect } = require('../middleware/auth');
 const {
+  authLimiter,
   loginLimiter,
   registerLimiter,
   passwordChangeLimiter,
@@ -22,5 +24,6 @@ router.get('/me', protect, getMe);
 router.post('/logout', protect, logout);
 router.patch('/profile', protect, updateProfile);
 router.patch('/password', protect, passwordChangeLimiter, changePassword);
+router.post('/unsubscribe', authLimiter, unsubscribeEmailReminders);
 
 module.exports = router;
