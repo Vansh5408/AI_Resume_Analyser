@@ -36,7 +36,11 @@ function resolveApiBaseUrl(rawValue) {
     if (!isHttps && !isLocalHttpDev) {
       throw new Error('Disallowed API URL protocol.');
     }
-    return parsed.href.replace(/\/+$/, '');
+    const normalized = parsed.href.replace(/\/+$/, '');
+    if (!parsed.search && !parsed.hash && parsed.pathname === '/') {
+      return `${normalized}/api`;
+    }
+    return normalized;
   } catch {
     if (import.meta.env.DEV) {
       console.warn('Unsafe or malformed VITE_API_URL rejected; falling back to /api.');

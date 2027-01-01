@@ -206,6 +206,15 @@ describe('frontend utility unit tests', () => {
     const protoRel = await loadApiWithEnv({ DEV: false, VITE_API_URL: '//evil.example.com/api' });
     assert.equal(protoRel.default.defaults.baseURL, '/api');
 
+    const originOnly = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://ai-resume-analyser-rugb.onrender.com' });
+    assert.equal(originOnly.default.defaults.baseURL, 'https://ai-resume-analyser-rugb.onrender.com/api');
+
+    const originSlash = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://ai-resume-analyser-rugb.onrender.com/' });
+    assert.equal(originSlash.default.defaults.baseURL, 'https://ai-resume-analyser-rugb.onrender.com/api');
+
+    const withApi = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://ai-resume-analyser-rugb.onrender.com/api' });
+    assert.equal(withApi.default.defaults.baseURL, 'https://ai-resume-analyser-rugb.onrender.com/api');
+
     const goodProd = await loadApiWithEnv({ DEV: false, VITE_API_URL: 'https://api.example.com/api/' });
     const api = goodProd.default;
     assert.equal(api.defaults.baseURL, 'https://api.example.com/api');
